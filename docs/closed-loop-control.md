@@ -1,6 +1,6 @@
 # Closed-loop speed control
 
-Closed-loop speed control is optional and compiled out by default. Set `CLOSED_LOOP_SPEED_ENABLE` to `1` to use a pulse tachometer on GP6 or quadrature feedback on GP6 and GP7. Existing hardware without a sensor is unchanged while the feature remains disabled.
+Closed-loop speed control is optional and compiled out by default. Set `CLOSED_LOOP_SPEED_ENABLE` to `1` to use a pulse tachometer on GP6 or quadrature feedback on GP6 and GP7. With the feature disabled, builds for hardware without a sensor are unchanged.
 
 ## Sensor modes
 
@@ -79,13 +79,13 @@ Review the result before applying it. A clean manual revolution is more useful t
 
 ## Guided tuning
 
-The tuning sequence proceeds through sensor validation, monitor-only running, proportional gain, integral gain, correction limits, and verification. At each stage the firmware reports a recommendation based on live stability figures. **Tune Apply** applies only recommendations which the firmware marks as safe.
+The tuning sequence proceeds through sensor validation, monitor-only running, proportional gain, integral gain, correction limits, and verification. At each stage the firmware reports a recommendation based on live stability figures. **Tune apply** applies only recommendations which the firmware marks as safe.
 
 Start with Monitor mode. Confirm stable counts and believable RPM before allowing correction. Increase Kp until speed error responds without sustained hunting, then add only enough Ki to remove the remaining steady error. Kd is available but is usually best left at zero unless the sensor signal is clean and the mechanical response warrants it.
 
 ## Base-frequency calibration
 
-After at least 20 valid samples and 80% lock time, the controller can derive a proposed base-frequency change from the average correction. The change can be previewed, applied in RAM, or applied and saved. This is intended to move normal running closer to zero correction; it is not a substitute for correct sensor scaling.
+After at least 20 valid samples and 80% lock time, the controller can derive a proposed base-frequency change from the average correction. The change can be previewed, applied in RAM, or applied and saved. This brings normal running closer to zero correction; it does not replace correct sensor scaling.
 
 ## Diagnostics
 
@@ -101,11 +101,11 @@ Runtime diagnostics include:
 - Interval jitter.
 - A rolling trend of target, measured RPM, error, correction, signal, and lock state.
 
-These values are available through the local-display tools, [Serial interface](serial-interface.md), web dashboard and Bench page, diagnostics, status API, preset JSON, and full backup when the feature is compiled.
+When the feature is compiled, these values appear in the local-display tools, [Serial interface](serial-interface.md), web dashboard and Bench page, diagnostics, status API, preset JSON, and full backup.
 
 ## Related documentation
 
-The complete local menu is listed in [User interface](user-interface.md), and all `cl_*` keys and commands are listed in [Serial interface](serial-interface.md).
+[User interface](user-interface.md) lists the local menu. [Serial interface](serial-interface.md) lists every `cl_*` key and command.
 
 - [Features](features.md)
 - [Web interface](web-interface.md)

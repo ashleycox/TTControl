@@ -30,7 +30,7 @@ The local `.arduino-ci.yml` uses the same board target. Required Arduino librari
 
 Optional display builds require the matching Adafruit SH110X, Adafruit SSD1327, or Adafruit ST7735 and ST7789 library. Display selection, wiring, and compile examples are in `docs/display.md`.
 
-As of this guide, the sketch compiles successfully with the current local Pico/RP2040/RP2350 core and libraries.
+The sketch currently compiles with the local Pico/RP2040/RP2350 core and libraries.
 
 When changing feature-gated code, also compile at least one relevant feature combination. For example, the non-network optional paths can be checked with:
 
@@ -135,7 +135,7 @@ When adding a setting that should be remotely controllable, register it in `init
 - Feature flags such as `PITCH_CONTROL_ENABLE`, `ENABLE_STANDBY`, `ENABLE_MUTE_RELAYS`, and `ENABLE_DPDT_RELAYS` alter hardware behaviour and menu visibility.
 - Relay logic has active-high/active-low support and staggered switching. Preserve sequencing unless the hardware design changes.
 - Waveform amplitude is normalised through `setAmplitude()` and constrained by settings. Do not bypass those limits.
-- Safe Mode is entered by holding the primary encoder button at boot. Its RAM defaults and flash bypass must remain in force for the whole boot session: menu Cancel, presets, web, serial, network startup, and deferred saves must not reload or write persistent configuration unless an explicit recovery workflow is designed and confirmed.
+- Safe Mode is entered by holding the primary encoder button at boot. Its RAM defaults and flash bypass must remain in force for the whole boot session: menu Cancel, presets, web, serial, network startup, and deferred saves must not reload or write persistent configuration unless an explicit recovery process is designed and confirmed.
 
 ## Style
 

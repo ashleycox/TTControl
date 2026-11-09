@@ -81,7 +81,7 @@ static void serviceWatchdog() {
     hal.watchdogFeed();
     if (SERIAL_MONITOR_ENABLE && !waveformReadyReported) {
         waveformReadyReported = true;
-        Serial.println("Core 1 Setup Complete");
+        Serial.println("Core 1 ready.");
     }
     if (!safeModeActive && !settingsBootConfirmed &&
             (lastBootConfirmationAttemptMs == 0 || now - lastBootConfirmationAttemptMs >= 1000)) {
@@ -113,7 +113,7 @@ void setup() {
     // Serial is intentionally optional so production builds can disable the monitor without changing command or UI code.
     if (SERIAL_MONITOR_ENABLE) {
         Serial.begin(115200);
-        Serial.println("TT Control Booting...");
+        Serial.println("Starting TT Control...");
     }
 
     // Settings must come before modules that read configuration. Safe Mode is already latched so Settings can decide whether to bypass flash contents.
@@ -127,7 +127,7 @@ void setup() {
     // Display failure is non-fatal: the logical canvas, serial CLI, web UI, and safe hardware defaults remain available.
     if (!displayManager.begin()) {
         if (SERIAL_MONITOR_ENABLE) {
-            Serial.print(F("Display initialization failed: "));
+            Serial.print(F("Display initialisation failed: "));
             Serial.println(displayManager.driverName());
         }
     } else if (SERIAL_MONITOR_ENABLE) {
@@ -155,7 +155,7 @@ void setup() {
     networkManager.begin();
     webInterface.begin();
     
-    if (SERIAL_MONITOR_ENABLE) Serial.println("Core 0 Setup Complete");
+    if (SERIAL_MONITOR_ENABLE) Serial.println("Core 0 ready.");
     
     // Core 0 feeds the watchdog once Core 1 and DMA have started servicing buffers.
     waveformStartupMs = hal.getMillis();

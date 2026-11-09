@@ -1123,9 +1123,9 @@ void Settings::begin() {
     // Preserve the existing partition until the user explicitly resets it.
     LittleFS.setConfig(LittleFSConfig(false));
     if (safeModeActive) {
-        if (SERIAL_MONITOR_ENABLE) Serial.println("HARDWARE SAFE MODE ENGAGED. Bypassing Flash Load.");
+        if (SERIAL_MONITOR_ENABLE) Serial.println("Safe Mode: saved settings were not loaded.");
         if (!LittleFS.begin()) {
-            if (SERIAL_MONITOR_ENABLE) Serial.println("LittleFS unavailable in Safe Mode. Leaving flash untouched.");
+            if (SERIAL_MONITOR_ENABLE) Serial.println("LittleFS is unavailable in Safe Mode; flash remains untouched.");
         }
 
         setDefaults(); // Load baseline safe settings to RAM only.
@@ -1145,7 +1145,7 @@ void Settings::begin() {
     // Mount LittleFS only after Safe Mode has had a chance to bypass normal flash load. Do not format on a single mount failure; a transient flash issue
     // should not erase settings, presets, logs, and network configuration.
     if (!LittleFS.begin()) {
-        if (SERIAL_MONITOR_ENABLE) Serial.println("LittleFS Mount Failed. Using RAM defaults and preserving flash.");
+        if (SERIAL_MONITOR_ENABLE) Serial.println("LittleFS mount failed; using RAM defaults and preserving flash.");
         setDefaults();
         _lastRuntimeUpdate = millis();
         return;
@@ -1197,7 +1197,7 @@ bool Settings::load(bool fallbackToDefaults) {
     }
 
     if (fallbackToDefaults) {
-        if (SERIAL_MONITOR_ENABLE) Serial.println("Settings not found or invalid. Using defaults.");
+        if (SERIAL_MONITOR_ENABLE) Serial.println("No valid settings found; using defaults.");
         setDefaults();
         // Keep incompatible or damaged files available for recovery.
         char backupPath[40];
@@ -1308,7 +1308,7 @@ void Settings::normalize() {
 void Settings::validate() {
     // Current storage is strict: any schema mismatch that was not handled by a migration path resets to defaults rather than guessing field layout.
     if (_data.schemaVersion != SETTINGS_SCHEMA_VERSION) {
-        if (SERIAL_MONITOR_ENABLE) Serial.println("Schema mismatch. Resetting defaults.");
+        if (SERIAL_MONITOR_ENABLE) Serial.println("Settings schema mismatch; restoring defaults.");
         setDefaults();
     }
 
@@ -1912,7 +1912,7 @@ bool Settings::importPresetFromJSON(uint8_t slot, const String& jsonStr) {
 
     if (error) {
         if (SERIAL_MONITOR_ENABLE) {
-            Serial.print("JSON Error: ");
+            Serial.print("JSON error: ");
             Serial.println(error.c_str());
         }
         return false;

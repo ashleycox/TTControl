@@ -104,13 +104,13 @@ At boot the firmware configures the bridge enable output at its inactive level b
 
 At zero amplitude, all active bridge PWM inputs are held at 50% duty. This produces a neutral common-mode command, but it is not treated as a hardware shutdown. The enable signal remains the primary interlock.
 
-An asserted fault immediately drives the enable outputs inactive in the GPIO interrupt path. Core 0 subsequently records `ERR_POWER_STAGE_FAULT`, performs the normal emergency-stop cleanup, and latches the critical interlock until reboot. The boot-session snapshot includes the power-stage and motor states, speed, frequency, waveform-buffer count, phase/gain tune, and per-channel clipping counters. Serial status and the web Driver Status page expose the snapshot and lifecycle counters.
+An asserted fault immediately drives the enable outputs inactive in the GPIO interrupt path. Core 0 subsequently records `ERR_POWER_STAGE_FAULT`, performs the normal emergency-stop cleanup, and latches the critical interlock until reboot. The boot-session snapshot includes the power-stage and motor states, speed, frequency, waveform-buffer count, phase/gain tune, and per-channel clipping counters. Serial status and the web Driver status page show the snapshot and lifecycle counters.
 
 ### 2.5. Active braking
 
-Bridge builds default `Regen Safe` to off. Pulse, reverse, ramp, and driven soft-stop behaviours can return energy to the DC bus, while an ordinary DC supply may be unable to absorb it. Enabling this setting confirms that the DC-bus energy path has been verified; it does not select the braking mode. When it is off, stop uses an amplitude ramp-down and then disables the bridge.
+Bridge builds default `Regen safe` to off. Pulse, reverse, ramp, and driven soft-stop behaviours can return energy to the DC bus, while an ordinary DC supply may be unable to absorb it. Enabling this setting confirms that the DC-bus energy path has been verified; it does not select the braking mode. When it is off, stop uses an amplitude ramp-down and then disables the bridge.
 
-Enable active braking only after the complete power system has a verified energy path such as a suitably rated clamp, brake chopper/resistor, regenerative supply, or a demonstrated safe bus-capacitance margin. Firmware disable cannot prevent all energy already flowing through MOSFET body diodes.
+Enable active braking only after the entire power system has a verified energy path such as a suitably rated clamp, brake chopper/resistor, regenerative supply, or a demonstrated safe bus-capacitance margin. Firmware disable cannot prevent all energy already flowing through MOSFET body diodes.
 
 ## 3. Linear-amplifier output
 
@@ -138,7 +138,7 @@ The firmware derives the PWM divider from the actual system clock. RP2350 and RP
 
 ## 5. Motor topology and tuning
 
-Motor topology is a persisted setting available through the local display, Serial Monitor, presets, and web interface:
+You can edit the persisted motor topology from the local display, Serial Monitor, presets, or web interface:
 
 | Value | Topology | Nominal phase starting point |
 | :--- | :--- | :--- |
@@ -156,9 +156,9 @@ The topology setting provides the motor context and reset defaults; it never loc
 
 Phase and gain tuning remain live-adjustable so vibration can be minimised while observing the running motor. User-selectable reverse drive is intentionally not provided; reverse phase progression exists only inside the configured braking implementation.
 
-`Reset Tune` under **Output > Motor Layout** loads the nominal phase map for the selected topology and resets channel gains to 100%. It changes the menu shadow copy only; select **Save & Exit** to persist it. Custom topology leaves phase offsets unchanged when reset, while still resetting channel gains.
+`Reset tune` under **Output > Motor layout** loads the nominal phase map for the selected topology and resets channel gains to 100%. It changes the menu shadow copy only; select **Save & exit** to persist it. Custom topology leaves phase offsets unchanged when reset, while still resetting channel gains.
 
-The output sweep tool can sweep symmetric phase separation, any active channel's raw phase, or any active channel's gain. In twin-phase synchronous mode the symmetric parameter follows the shared-leg winding relationship. Pressing the encoder locks and saves the current value; other exits restore the complete pre-sweep phase and gain tune.
+The output sweep tool can sweep symmetric phase separation, any active channel's raw phase, or any active channel's gain. In twin-phase synchronous mode the symmetric parameter follows the shared-leg winding relationship. Pressing the encoder locks and saves the current value; other exits restore the whole pre-sweep phase and gain tune.
 
 Useful Serial Monitor keys include:
 

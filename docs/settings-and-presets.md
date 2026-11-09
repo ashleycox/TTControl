@@ -24,7 +24,7 @@ This protects against a validly written but unusable configuration. It does not 
 
 ## Presets
 
-There are exactly five preset slots. `MAX_PRESET_SLOTS` is fixed at five by a compile-time assertion because the stored directory, local interface, serial protocol and web interface use that layout. A preset can be loaded, saved, renamed, cleared, imported, or exported. Clearing deletes the slot and restores its default name; it does not create a default preset payload.
+TT Control has exactly five preset slots. A compile-time assertion fixes `MAX_PRESET_SLOTS` at five because the stored directory, local interface, serial protocol, and web interface use that layout. You can load, save, rename, clear, import, or export a preset. Clearing a slot deletes it and restores its default name; it does not create a default preset payload.
 
 Preset names are limited to 16 characters. Presets contain motor-tuning data, including:
 
@@ -70,7 +70,7 @@ Serial diagnostics remain available when `SERIAL_MONITOR_ENABLE` is `1`. Leave S
 
 ## Flash wear
 
-LittleFS provides wear levelling, but repeated writes are still avoided. Live tuning changes remain in RAM until saved. Applications using the serial or web interfaces should not call save continuously while adjusting a value.
+LittleFS provides wear levelling, but the firmware still avoids repeated writes. Live tuning changes remain in RAM until saved. Do not call `save` continuously from the serial or web interface while adjusting a value.
 
 ## Related documentation
 

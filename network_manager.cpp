@@ -293,7 +293,7 @@ void NetworkManager::update() {
     uint32_t now = millis();
     bool wantsStation = _config.mode == NETWORK_MODE_STA || _config.mode == NETWORK_MODE_STA_AP;
     if (wantsStation && _staStarted && WiFi.status() == WL_CONNECTED) {
-        setStatus(_apActive ? "Connected + setup AP" : "Connected");
+        setStatus(_apActive ? "Connected; setup AP active" : "Connected");
         return;
     }
 
@@ -678,7 +678,7 @@ void NetworkManager::startStation() {
     _staStarted = true;
     _connectStartMs = millis();
     _lastReconnectMs = _connectStartMs;
-    setStatus(_config.hiddenSsid ? "Connecting hidden" : "Connecting");
+    setStatus(_config.hiddenSsid ? "Connecting to hidden network" : "Connecting");
 #endif
 }
 

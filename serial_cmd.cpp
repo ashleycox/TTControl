@@ -455,7 +455,7 @@ static void handleUiLockCommand(const String& input) {
         if (!networkManager.save()) {
             networkManager.getConfig() = previous;
             networkManager.unlockDevice(previous.webPin);
-            Serial.println("UI lock save failed.");
+            Serial.println("Could not save the UI lock setting.");
             return;
         }
         Serial.print("UI lock ");
@@ -473,7 +473,7 @@ static void handleUiLockCommand(const String& input) {
         if (!networkManager.save()) {
             networkManager.getConfig() = previous;
             networkManager.unlockDevice(previous.webPin);
-            Serial.println("PIN save failed.");
+            Serial.println("Could not save the PIN.");
             return;
         }
         Serial.println("PIN saved.");
@@ -831,7 +831,7 @@ static void promptWifiWizardStep() {
             break;
         case WIFI_WIZARD_CONFIRM:
             Serial.println();
-            Serial.println("--- Wi-Fi Wizard Summary ---");
+            Serial.println("--- Wi-Fi wizard summary ---");
             printWifiConfigSummary(wifiWizardConfig);
             Serial.println("----------------------------");
             Serial.println("Save these settings and reconnect now? [y/n]:");
@@ -909,7 +909,7 @@ static void finishWifiScan(int count) {
     wifiScanActive = false;
     wifiWizardScanCount = 0;
 
-    Serial.println("--- Wi-Fi Scan Results ---");
+    Serial.println("--- Wi-Fi scan results ---");
     if (count <= 0) {
         Serial.println("No networks found.");
     } else {
@@ -1970,7 +1970,7 @@ void handleSerialCommands() {
             }
             int s = -1;
             if (!parseStrictInt(input.substring(6), s)) {
-                Serial.println("Invalid speed index (0-2)");
+            Serial.println("Invalid speed index (0-2).");
                 return;
             }
             if (s >= 0 && s <= 2) {
@@ -1982,7 +1982,7 @@ void handleSerialCommands() {
                 Serial.print("Speed set to ");
                 Serial.println(speedName(motor.getSpeed()));
             } else {
-                Serial.println("Invalid speed index (0-2)");
+            Serial.println("Invalid speed index (0-2).");
             }
         }
         else if (input == "s") {
@@ -1991,7 +1991,7 @@ void handleSerialCommands() {
                 return;
             }
             motor.cycleSpeed();
-            Serial.println("Speed Cycled");
+        Serial.println("Speed changed.");
         }
         else if (input == "status" || input == "i") {
             printStatus();
@@ -2002,7 +2002,7 @@ void handleSerialCommands() {
                 return;
             }
             motor.toggleStandby();
-            Serial.println("Standby Toggled");
+        Serial.println("Standby state changed.");
         }
         else if (input == "p") {
             if (motor.getState() == STATE_STOPPING) {
@@ -2010,7 +2010,7 @@ void handleSerialCommands() {
                 return;
             }
             motor.resetPitch();
-            Serial.println("Pitch Reset");
+        Serial.println("Pitch reset.");
         }
         else if (input == "f" || input == "factory reset") {
             Serial.println("Factory reset not started. Type 'factory reset confirm' to erase settings.");
@@ -2024,7 +2024,7 @@ void handleSerialCommands() {
                 Serial.println("Stop the motor before factory reset.");
                 return;
             }
-            Serial.println("Factory Resetting...");
+        Serial.println("Restoring factory settings...");
             motor.emergencyStop();
             if (!settings.factoryReset()) {
                 Serial.println("Factory reset failed.");
@@ -2105,7 +2105,7 @@ void handleSerialCommands() {
          * Registry setters change RAM only. Users persist changes with save.
          */
         else if (input == "list") {
-            Serial.println("--- Settings List ---");
+            Serial.println("--- Settings list ---");
             for (const auto& item : registry) {
                 Serial.print(item.name);
                 Serial.print(" = ");
@@ -2188,7 +2188,7 @@ void handleSerialCommands() {
             if (settings.importPresetFromJSON(slot, input.substring(firstSpace + 1))) {
                 Serial.println("Preset imported.");
             } else {
-                Serial.println("Preset import failed.");
+                Serial.println("Failed to import preset.");
             }
         }
         
@@ -2202,19 +2202,19 @@ void handleSerialCommands() {
         else if (input == "m") ui.enterMenu();
         
         else {
-            Serial.println("Unknown command. Type 'help' for list.");
+        Serial.println("Unknown command. Type 'help' to list commands.");
         }
 }
 
 void printStatus() {
     // Status is intentionally concise enough for repeated serial polling but still includes safety-critical thermal, waveform, and lock state.
-    Serial.println("--- TT Control Status ---");
+    Serial.println("--- TT Control status ---");
     Serial.print("Session: ");
     Serial.println(errorHandler.getSessionId(), HEX);
     Serial.print("State: ");
     Serial.println(motorStateName());
     
-    Serial.print("Speed Mode: ");
+    Serial.print("Speed mode: ");
     Serial.println(speedName(motor.getSpeed()));
     
     Serial.print("Frequency: ");
@@ -2311,14 +2311,14 @@ void printStatus() {
 #endif
 
 #if AMP_MONITOR_ENABLE
-    Serial.print("Amp Temp: ");
+    Serial.print("Amp temp: ");
     Serial.print(ampMonitor.getTemperatureC(), 1);
     Serial.println(" C");
 
-    Serial.print("Amp Thermal: ");
+    Serial.print("Amp thermal: ");
     Serial.println(ampMonitor.isThermalOk() ? "OK" : "TRIPPED");
 
-    Serial.print("Amp Warn/Shutdown: ");
+    Serial.print("Amp warn/shutdown: ");
     Serial.print(settings.get().ampTempWarnC, 1);
     Serial.print("/");
     Serial.print(settings.get().ampTempShutdownC, 1);
@@ -2385,7 +2385,7 @@ static void printClosedLoopStatus() {
     // Closed-loop status combines sensor health, controller output, and tuning recommendations so a single command is enough for bench diagnosis.
     SpeedFeedbackStatus feedback = speedFeedback.getStatus();
 
-    Serial.print("Closed Loop: ");
+    Serial.print("Closed loop: ");
     Serial.print(settings.get().closedLoopEnabled ? "ON" : "OFF");
     Serial.print(", ");
     Serial.print(closedLoopControlName(settings.get().closedLoopControlMode));
@@ -2509,7 +2509,7 @@ static void printClosedLoopHealth() {
 
 static void printClosedLoopTrend() {
     // Trend points are oldest-to-newest from MotorController's ring buffer.
-    Serial.println("--- Closed-Loop Trend ---");
+    Serial.println("--- Closed-loop trend ---");
     uint8_t count = motor.getClosedLoopTrendCount();
     if (count == 0) {
         Serial.println("No trend samples yet.");
@@ -2542,7 +2542,7 @@ static void printClosedLoopTrend() {
 static void printClosedLoopSetupStatus() {
     SpeedFeedbackSetupStatus setup = speedFeedback.getSetupStatus();
 
-    Serial.println("--- Closed-Loop Setup ---");
+    Serial.println("--- Closed-loop setup ---");
     Serial.print("Active: ");
     Serial.println(yesNoText(setup.active));
     if (!setup.active) {
@@ -2587,21 +2587,21 @@ static void handleClosedLoopCommand(const String& input) {
 
     if (args.empty() || args[0] == "help") {
         Serial.println("Closed-loop commands:");
-        Serial.println("cl status - Show live feedback state");
-        Serial.println("cl health - Show sensor transition and jitter health");
-        Serial.println("cl trend - Show recent RPM and correction trend samples");
-        Serial.println("cl reset - Reset controller and feedback counters");
-        Serial.println("cl setup start - Capture one manual platter revolution");
-        Serial.println("cl setup status - Show captured count and direction");
-        Serial.println("cl setup apply - Apply suggested counts/rev and reverse direction");
-        Serial.println("cl setup stop - Cancel setup capture");
-        Serial.println("cl tune start - Start guided closed-loop tuning");
-        Serial.println("cl tune next - Advance tuning step");
-        Serial.println("cl tune apply - Apply the current safe tuning suggestion");
-        Serial.println("cl tune status - Show tuning guidance and stability metrics");
-        Serial.println("cl tune suggest - Show current tuning recommendation");
-        Serial.println("cl tune stop - Stop guided tuning");
-        Serial.println("cl calibrate preview|apply|save - Use stable average correction to tune base frequency");
+        Serial.println("cl status - show live feedback state");
+        Serial.println("cl health - show sensor transition and jitter health");
+        Serial.println("cl trend - show recent RPM and correction trend samples");
+        Serial.println("cl reset - reset controller and feedback counters");
+        Serial.println("cl setup start - capture one manual platter revolution");
+        Serial.println("cl setup status - show captured count and direction");
+        Serial.println("cl setup apply - apply suggested counts/rev and reverse direction");
+        Serial.println("cl setup stop - cancel setup capture");
+        Serial.println("cl tune start - start guided closed-loop tuning");
+        Serial.println("cl tune next - advance tuning step");
+        Serial.println("cl tune apply - apply the current safe tuning suggestion");
+        Serial.println("cl tune status - show tuning guidance and stability metrics");
+        Serial.println("cl tune suggest - show current tuning recommendation");
+        Serial.println("cl tune stop - stop guided tuning");
+        Serial.println("cl calibrate preview|apply|save - use stable average correction to tune base frequency");
         return;
     }
 
@@ -2682,7 +2682,7 @@ static void handleClosedLoopCommand(const String& input) {
         ClosedLoopTuningStatus tuning = motor.getClosedLoopTuningStatus();
         ClosedLoopMetrics metrics = tuning.metrics;
         uint32_t lockPercent = metrics.validSamples > 0 ? (metrics.lockedSamples * 100UL) / metrics.validSamples : 0;
-        Serial.print("Tune Step: ");
+        Serial.print("Tune step: ");
         Serial.println(tuning.stepName);
         if (tuneCommand != "suggest") {
             Serial.print("Instruction: ");
@@ -2757,7 +2757,7 @@ static void printSafetyDiagnostic() {
     bool ok = true;
     GlobalSettings& g = settings.get();
 
-    Serial.println("--- Safety Diagnostic (Dry Run) ---");
+    Serial.println("--- Safety diagnostic (dry run) ---");
     Serial.println("No motor, relay, or PWM outputs changed.");
 
     printDiagCheck("settings schema matches firmware", g.schemaVersion == SETTINGS_SCHEMA_VERSION, ok);
@@ -2909,18 +2909,18 @@ static void printSafetyDiagnostic() {
 void printHelp() {
     if (!cliInitialized) initCLI();
     
-    Serial.println("Available Commands:");
+    Serial.println("Available commands:");
     Serial.println("start, stop, t (standby)");
     Serial.println("speed <0-2>, s (cycle)");
     Serial.println("status, p (reset pitch)");
-    Serial.println("list - List all settings");
-    Serial.println("set <key> <val> - Set setting");
-    Serial.println("get <key> - Get setting");
+    Serial.println("list - list all settings");
+    Serial.println("set <key> <val> - set a setting");
+    Serial.println("get <key> - read a setting");
     Serial.println("save, reboot, dump settings");
     Serial.println("lock, unlock <PIN>, ui lock <on|off>, ui pin <PIN>");
     Serial.println("preset list|load <1-5>|save <1-5>");
-    Serial.println("export preset <1-5> - Dump JSON");
-    Serial.println("import preset <1-5> <json> - Load JSON");
+    Serial.println("export preset <1-5> - print JSON");
+    Serial.println("import preset <1-5> <json> - import JSON");
     Serial.println("brake test start|stop");
 #if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_LINEAR_PWM && (ENABLE_STANDBY || ENABLE_MUTE_RELAYS)
     Serial.println("relay test <0-N|off>");
@@ -2931,21 +2931,21 @@ void printHelp() {
     Serial.println("cl health|trend");
     Serial.println("cl tune start|next|apply|status|suggest|stop");
 #endif
-    Serial.println("diag safety - Dry-run safety diagnostic");
+    Serial.println("diag safety - dry-run safety diagnostic");
     Serial.println("wifi help|status|wizard|scan|connect");
     Serial.println("error dump, error clear");
-    Serial.println("f | factory reset - Request factory reset confirmation");
-    Serial.println("factory reset confirm - Erase settings and restore defaults");
+    Serial.println("f | factory reset - request factory-reset confirmation");
+    Serial.println("factory reset confirm - erase settings and restore defaults");
 }
 
 static void printWifiHelp() {
     // Keep Wi-Fi help separate from the main help so the common command list stays compact.
-    Serial.println("Wi-Fi Commands:");
-    Serial.println("wifi status - Show current network state");
-    Serial.println("wifi config - Show saved network configuration");
-    Serial.println("wifi wizard - Start guided serial setup");
-    Serial.println("wifi scan - List nearby networks");
-    Serial.println("wifi connect <ssid> [password] - Save station credentials and reconnect");
+    Serial.println("Wi-Fi commands:");
+    Serial.println("wifi status - show current network state");
+    Serial.println("wifi config - show saved network configuration");
+    Serial.println("wifi wizard - start guided serial setup");
+    Serial.println("wifi scan - list nearby networks");
+    Serial.println("wifi connect <ssid> [password] - save station credentials and reconnect");
     Serial.println("wifi set enabled <on|off>");
     Serial.println("wifi set mode <ap|sta|sta_ap>");
     Serial.println("wifi set standby <network|eco>");
@@ -2962,13 +2962,13 @@ static void printWifiHelp() {
     Serial.println("wifi set device_lock <on|off>");
     Serial.println("wifi set web_pin <PIN>");
     Serial.println("wifi clear password|ap_password|ssid");
-    Serial.println("wifi apply - Save staged settings and reconnect");
-    Serial.println("wifi reset - Restore network defaults and reconnect");
+    Serial.println("wifi apply - save staged settings and reconnect");
+    Serial.println("wifi reset - restore network defaults and reconnect");
     Serial.println("Printable special characters are accepted; use quotes for spaces.");
 }
 
 static void printWifiStatus() {
-    Serial.println("--- Network Status ---");
+    Serial.println("--- Network status ---");
     Serial.print("Available: ");
     Serial.println(yesNoText(networkManager.isAvailable()));
     if (!networkManager.isAvailable()) {
@@ -3302,7 +3302,7 @@ static void handleWifiCommand(const String& input) {
     if (!requireWifiAvailable()) return;
 
     if (command == "config") {
-        Serial.println("--- Network Configuration ---");
+        Serial.println("--- Network configuration ---");
         printWifiConfigSummary(networkManager.getConfig());
         Serial.println("-----------------------------");
     } else if (command == "wizard" || command == "setup") {
@@ -3351,50 +3351,50 @@ static void printSettingsDump() {
     // Dump is human-readable rather than machine JSON; use export preset for a serial-safe structured payload.
     GlobalSettings& g = settings.get();
 
-    Serial.println("--- Settings Dump ---");
+    Serial.println("--- Settings dump ---");
     Serial.print("Schema: "); Serial.println(g.schemaVersion);
-    Serial.print("Phase Mode: "); Serial.println(g.phaseMode);
-    Serial.print("Motor Topology: "); Serial.println(g.motorTopology);
-    Serial.print("Output Backend: "); Serial.println(powerStage.backendName());
+    Serial.print("Phase mode: "); Serial.println(g.phaseMode);
+    Serial.print("Motor topology: "); Serial.println(g.motorTopology);
+    Serial.print("Output backend: "); Serial.println(powerStage.backendName());
 #if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_3PWM_BRIDGE
-    Serial.print("Regenerative Braking: "); Serial.println(g.activeBrakingAllowed ? "Bus energy path verified" : "Inhibited");
+    Serial.print("Regenerative braking: "); Serial.println(g.activeBrakingAllowed ? "Bus energy path verified" : "Inhibited");
 #endif
-    Serial.print("Phase Slew: "); Serial.print(g.phaseSlewDegreesPerSecond); Serial.println(" deg/s");
-    Serial.print("Gain Slew: "); Serial.print(g.gainSlewPercentPerSecond); Serial.println(" %/s");
-    Serial.print("Max Amp: "); Serial.print(g.maxAmplitude); Serial.println("%");
-    Serial.print("Ramp Type: "); Serial.println(rampTypeName(g.rampType));
-    Serial.print("Smooth Switch: "); Serial.println(g.smoothSwitching ? "ON" : "OFF");
-    Serial.print("Brake Mode: "); Serial.println(brakeModeName(g.brakeMode));
-    Serial.print("Brake Duration: "); Serial.print(g.brakeDuration); Serial.println("s");
+    Serial.print("Phase slew: "); Serial.print(g.phaseSlewDegreesPerSecond); Serial.println(" deg/s");
+    Serial.print("Gain slew: "); Serial.print(g.gainSlewPercentPerSecond); Serial.println(" %/s");
+    Serial.print("Max amp: "); Serial.print(g.maxAmplitude); Serial.println("%");
+    Serial.print("Ramp type: "); Serial.println(rampTypeName(g.rampType));
+    Serial.print("Smooth switch: "); Serial.println(g.smoothSwitching ? "ON" : "OFF");
+    Serial.print("Brake mode: "); Serial.println(brakeModeName(g.brakeMode));
+    Serial.print("Brake duration: "); Serial.print(g.brakeDuration); Serial.println("s");
 #if AMP_MONITOR_ENABLE
-    Serial.print("Amp Warn: "); Serial.print(g.ampTempWarnC); Serial.println("C");
-    Serial.print("Amp Shutdown: "); Serial.print(g.ampTempShutdownC); Serial.println("C");
+    Serial.print("Amp warn: "); Serial.print(g.ampTempWarnC); Serial.println("C");
+    Serial.print("Amp shutdown: "); Serial.print(g.ampTempShutdownC); Serial.println("C");
 #endif
 #if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_LINEAR_PWM && (ENABLE_STANDBY || ENABLE_MUTE_RELAYS)
-    Serial.print("Relay Active High: "); Serial.println(g.relayActiveHigh ? "YES" : "NO");
+    Serial.print("Relay active high: "); Serial.println(g.relayActiveHigh ? "YES" : "NO");
 #endif
-    Serial.print("Boot Speed: "); Serial.println(g.bootSpeed);
+    Serial.print("Boot speed: "); Serial.println(g.bootSpeed);
     Serial.print("Runtime: "); Serial.print(settings.getTotalRuntime()); Serial.println("s");
 #if CLOSED_LOOP_SPEED_ENABLE
-    Serial.print("Closed Loop: ");
+    Serial.print("Closed loop: ");
     Serial.print(g.closedLoopEnabled ? "ON, " : "OFF, ");
     Serial.print(closedLoopControlName(g.closedLoopControlMode));
     Serial.print(", ");
     Serial.print(closedLoopSensorName(g.closedLoopSensorMode));
     Serial.print(", counts/rev ");
     Serial.println(g.closedLoopCountsPerRev);
-    Serial.print("Closed Loop Engage: require signal ");
+    Serial.print("Closed-loop engage: require signal ");
     Serial.print(yesNoText(g.closedLoopRequireSignalBeforeEngage));
     Serial.print(", require near ");
     Serial.print(yesNoText(g.closedLoopRequireNearTargetBeforeEngage));
     Serial.print(", tolerance ");
     Serial.print(g.closedLoopEngageToleranceRpm);
     Serial.println(" RPM");
-    Serial.print("Closed Loop Ramp Mode: ");
+    Serial.print("Closed-loop ramp mode: ");
     Serial.println(closedLoopRampName(g.closedLoopRampMode));
     for (uint8_t i = 0; i < 3; i++) {
         ClosedLoopSpeedTuning& t = g.closedLoopTuning[i];
-        Serial.print("Closed Loop ");
+        Serial.print("Closed loop ");
         Serial.print(speedName((SpeedMode)i));
         Serial.print(": Kp ");
         Serial.print(t.kp);
@@ -3410,14 +3410,14 @@ static void printSettingsDump() {
         Serial.print(t.rampCorrectionLimitHz);
         Serial.println("Hz");
     }
-    Serial.print("Closed Loop Pitch Target: slew ");
+    Serial.print("Closed-loop pitch target: slew ");
     Serial.print(g.closedLoopPitchSlewRpmPerSec);
     Serial.print(" RPM/s, reset ");
     Serial.print(g.closedLoopPitchResetThresholdRpm);
     Serial.println(" RPM");
-    Serial.print("Closed Loop Pitch Mode: ");
+    Serial.print("Closed-loop pitch mode: ");
     Serial.println(closedLoopPitchTargetName(g.closedLoopPitchTargetMode));
-    Serial.print("Closed Loop Faults: dropout ");
+    Serial.print("Closed-loop faults: dropout ");
     Serial.print(closedLoopDropoutName(g.closedLoopDropoutAction));
     Serial.print(", saturation ");
     Serial.print(g.closedLoopSaturationTimeMs);
@@ -3429,7 +3429,7 @@ static void printSettingsDump() {
     Serial.print(g.closedLoopPlausibilityMaxRpm);
     Serial.print(" RPM ");
     Serial.println(closedLoopFaultActionName(g.closedLoopPlausibilityAction));
-    Serial.print("Closed Loop Lock: timeout ");
+    Serial.print("Closed-loop lock: timeout ");
     Serial.print(g.closedLoopLockTimeoutMs);
     Serial.print("ms ");
     Serial.print(closedLoopFaultActionName(g.closedLoopLockTimeoutAction));

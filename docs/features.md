@@ -1,6 +1,6 @@
 # Features
 
-TT Control combines a multi-phase DDS waveform generator, a motor state machine, persistent tuning, and optional monitoring and control systems. Compile-time flags remove hardware-specific features from builds which do not use them.
+TT Control combines a multi-phase DDS waveform generator, a motor state machine, persistent tuning, and optional monitoring and control. Compile-time flags remove hardware-specific features from builds which do not use them.
 
 ## Sine-wave generation
 
@@ -12,13 +12,13 @@ TT Control combines a multi-phase DDS waveform generator, a motor state machine,
 - **Frequency range:** The waveform generator accepts 10-1500 Hz. Local-display frequency tuning uses 0.1 Hz steps, and each speed has independent minimum and maximum limits.
 - **Three speeds:** 33⅓, 45, and 78 RPM have separate frequency and tuning records. The factory frequencies for the primary 12-pole, 7.52:1 belt-drive setup are 25.07 Hz, 33.85 Hz, and 58.66 Hz.
 - **78 RPM control:** 78 RPM can be removed from speed selection without deleting its stored tuning.
-- **Diagnostics:** Serial and web status expose sample rate, DMA health, phase vectors, channel gains, modulation headroom, and per-channel clipping counters where applicable.
+- **Diagnostics:** Serial and web status show sample rate, DMA health, phase vectors, channel gains, modulation headroom, and per-channel clipping counters where applicable.
 
 The electrical output stages and PWM semantics are described in [Output configuration](output-configuration.md).
 
 ## Multi-phase output
 
-- **Active output count:** Standard builds expose one, two, or three active outputs. Four-channel output is an explicit linear-backend option controlled by `ENABLE_4_CHANNEL_SUPPORT`.
+- **Active output count:** Standard builds support one, two, or three active outputs. Four-channel output is an explicit linear-backend option controlled by `ENABLE_4_CHANNEL_SUPPORT`.
 - **Inactive outputs:** Waveform channels above the selected count are held at neutral, independently of relay availability.
 - **Motor topology:** Custom, Twin-phase synchronous, and Three-phase sine layouts provide named tuning contexts and reset values.
   - **Custom:** Leaves the stored phase tune unchanged when reset.
@@ -40,7 +40,7 @@ The electrical output stages and PWM semantics are described in [Output configur
 - Start-up holds neutral buffers before enabling the power stage. Wake, enable and phase-enable timing are compile-time hardware settings.
 - An asserted driver fault disables the hardware paths in the GPIO interrupt path, records a fault snapshot, and latches the critical interlock until reboot.
 - External mute relays and four-channel output are rejected at compile time.
-- Active braking remains inhibited until **Regen Safe** confirms that the DC bus can absorb returned energy.
+- Active braking remains inhibited until **Regen safe** confirms that the DC bus can absorb returned energy.
 
 ### Linear PWM backend
 
@@ -63,9 +63,9 @@ The state machine has Standby, Stopped, Starting, Running, and Stopping states. 
 - **Startup kick:** Each speed can start at one to four times its target frequency for 0-15 seconds, then return over a configurable 0.0-15.0 second ramp.
 - **Reduced amplitude:** Each speed can reduce its running amplitude to 10-100% after a 0-60 second delay, allowing full starting torque before heat and noise are reduced.
 - **V/f shaping:** A three-point curve provides low-frequency and mid-frequency output levels, an explicit base frequency at which the curve reaches 100%, and a 0-100% blend. Zero blend bypasses V/f scaling and is the default.
-- **Complete V/f application:** The curve follows the absolute commanded frequency during startup, normal running, smooth speed changes, pitch adjustment, closed-loop correction, and braking. Output remains at 100% of the current drive envelope above the base frequency.
+- **V/f across transitions:** The curve follows the absolute commanded frequency during startup, normal running, smooth speed changes, pitch adjustment, closed-loop correction, and braking. Output remains at 100% of the current drive envelope above the base frequency.
 - **Live V/f changes:** Local-display, serial, and web changes are re-evaluated while the motor runs. The global maximum amplitude remains the ceiling.
-- **Auto Start:** The motor can start automatically after boot or after waking from standby.
+- **Auto start:** The motor can start automatically after boot or after waking from standby.
 
 ### Speed changes
 
@@ -82,7 +82,7 @@ The state machine has Standby, Stopped, Starting, Running, and Stopping states. 
 - **Duration:** Braking duration is configurable from 0.0-10.0 seconds.
 - **Sequence integrity:** The selected braking mode and its timing/frequency values are snapshotted when stopping begins. Start, speed, standby, preset-load, and settings-edit paths remain blocked until the stop sequence has interlocked the outputs off.
 - **Bench tuning:** The local display and Serial Monitor provide explicit brake-test start and stop actions.
-- **Bridge safeguard:** A bridge build with **Regen Safe** off substitutes the non-regenerative amplitude ramp and then disables the stage.
+- **Bridge safeguard:** A bridge build with **Regen safe** off substitutes the non-regenerative amplitude ramp and then disables the stage.
 
 ### Pitch control
 
@@ -120,7 +120,7 @@ The state machine has Standby, Stopped, Starting, Running, and Stopping states. 
 - **Sensor health:** Diagnostics include accepted and rejected transitions, debounce rejection, interval minimum, maximum and average, and interval jitter.
 - **Trend capture:** A rolling buffer records target RPM, measured RPM, error, correction, signal validity, and lock state.
 - **Fault detail:** Closed-loop log entries include the target, measured RPM, RPM error, correction, signal state, count, and direction when a sample is available.
-- **Status surfaces:** Local-display tools, `cl status`, `cl health`, `cl trend`, the web dashboard, Bench page, diagnostics, presets, and backup data expose the relevant compiled state.
+- **Status interfaces:** Local-display tools, `cl status`, `cl health`, `cl trend`, the web dashboard, Bench page, diagnostics, presets, and backup data show the relevant compiled state.
 
 Operating and tuning details are in [Closed-loop speed control](closed-loop-control.md).
 
@@ -142,7 +142,7 @@ The filters can reduce high-frequency steps in the generated samples, but strong
 - **Rendering:** The canvas uses the configured logical dimensions. A display backend maps the frame to the physical panel, caps the refresh rate, runs late in the Core 0 loop and skips unchanged content.
 - **Context-aware menu:** Filter parameters, active phases, V/f points, braking controls, closed-loop values, network pages, relays, and bridge controls appear only when relevant.
 - **Named modes:** Enumerated settings use readable names rather than unexplained numbers where display width permits.
-- **Edit buffer:** Menu changes remain in RAM until **Save & Exit**. Cancel reloads the saved settings, and filesystem failures are reported.
+- **Edit buffer:** Menu changes remain in RAM until **Save & exit**. Cancel reloads the saved settings, and filesystem failures are reported.
 - **Single-encoder editing:** Click enters a value, turn adjusts it, and click accepts it.
 - **Dual-encoder editing:** With the pitch encoder compiled, turning it changes the highlighted value without entering edit mode. In edit mode the main encoder is fine adjustment and the pitch encoder is coarse adjustment.
 - **Encoder acceleration:** Faster rotation increases the adjustment rate for long ranges.
@@ -151,12 +151,12 @@ The filters can reduce high-frequency steps in the generated samples, but strong
 ### Primary encoder actions
 
 - **Short press:** Wakes from standby or starts and stops the motor. A running motor stops on release without waiting for the double-press interval.
-- **Double press:** Opens the Main Menu.
+- **Double press:** Opens the Main menu.
 - **Turn:** Changes between enabled speeds.
 - **Press and turn:** Cycles dashboard views.
 - **Hold on dashboard:** Enters standby.
 - **Hold in submenu:** Returns one level.
-- **Hold in Main Menu:** Cancels menu edits and exits.
+- **Hold in Main menu:** Cancels menu edits and exits.
 - **Very long hold in menu:** Saves and exits.
 
 ### Dashboard and display behaviour
@@ -182,13 +182,13 @@ The filters can reduce high-frequency steps in the generated samples, but strong
 - Physical stop and standby remain available while locked.
 - The local display can set, enable, disable, apply, and immediately lock the shared PIN.
 
-The complete menu tree and backend-specific visibility table are in [User interface](user-interface.md). Supported panels and wiring are in [Display architecture and hardware](display.md).
+The menu tree and backend-specific visibility table are in [User interface](user-interface.md). Supported panels and wiring are in [Display architecture and hardware](display.md).
 
 ## Serial Monitor
 
 - **Compile-time control:** `SERIAL_MONITOR_ENABLE` includes or removes the 115200-baud interface.
-- **Interactive commands:** Motor start, stop, standby, speed, pitch reset, status, settings, reboot, presets, braking tests, optional relay tests, diagnostics, errors, factory reset, closed-loop tools, and Wi-Fi setup are available according to the build.
-- **Settings registry:** `list`, `get`, and `set` expose registered settings with strict type parsing and range limits.
+- **Interactive commands:** Each build includes the relevant motor, standby, speed, pitch, status, settings, reboot, preset, test, diagnostic, error, factory-reset, closed-loop, and Wi-Fi commands.
+- **Settings registry:** `list`, `get`, and `set` provide access to registered settings with strict type parsing and range limits.
 - **Explicit persistence:** Registry changes remain in RAM until `save` is issued.
 - **Preset exchange:** `export preset` prints one-line JSON. `import preset` validates JSON before replacing the selected slot.
 - **Closed-loop tools:** Status, health, trend, sensor setup, guided tuning, and base-frequency calibration are present when feedback is compiled.
@@ -197,9 +197,9 @@ The complete menu tree and backend-specific visibility table are in [User interf
 - **Bench commands:** Brake and supported linear relay tests are explicit commands and respect motion and critical-fault interlocks.
 - **UI lock:** Serial writes are rejected while Device UI Lock is active until the shared PIN is supplied.
 - **Input injection:** `j`, `l`, `k`, and `m` inject encoder and menu input for testing. The normal `s`, `t`, `i`, and `f` commands provide speed, standby, status, and factory-reset actions.
-- **Status reporting:** Output backend, waveform, resource, thermal, feedback, lock, clipping, and stored-error information is included according to the compiled features.
+- **Status reporting:** Status includes output, waveform, resource, thermal, feedback, lock, clipping, and stored-error data for the compiled features.
 
-The complete command and setting registry is in [Serial interface](serial-interface.md).
+The command and setting registry is in [Serial interface](serial-interface.md).
 
 ## Wi-Fi web interface
 
@@ -208,10 +208,10 @@ Wi-Fi-capable Arduino-Pico targets can build a local browser control room and JS
 ### Setup and network management
 
 - **Automatic build detection:** `NETWORK_ENABLE` defaults to on only when the board target defines `PICO_CYW43_SUPPORTED`.
-- **Initial access point:** Fresh network settings start `TTControl-Setup` so configuration is reachable before station credentials exist.
-- **Setup-only safety:** An open setup access point exposes only network setup pages and APIs. Motor control, general settings, presets, logs, and diagnostics remain blocked.
-- **Guided setup:** Browser and Serial Monitor workflows cover station SSID and password, hidden networks, DHCP or static IPv4, hostname, fallback access point, access-point name and password, channel, and standby mode.
-- **Local network menu:** The same settings are grouped into overview, Station, IP/Power, Setup AP, and Web Access pages.
+- **Initial access point:** New network settings start `TTControl-Setup` so configuration is reachable before station credentials exist.
+- **Setup-only safety:** An open setup access point serves only the network setup pages and APIs. Motor control, general settings, presets, logs, and diagnostics remain blocked.
+- **Guided setup:** Browser and Serial Monitor setup covers station SSID and password, hidden networks, DHCP or static IPv4, hostname, fallback access point, access-point name and password, channel, and standby mode.
+- **Local network menu:** The same settings are grouped into overview, Station, IP/Power, Setup AP, and Web access pages.
 - **Credential editing:** Printable special characters are accepted. Blank browser password fields retain the saved value; removal is a separate action.
 - **Credential privacy:** Station passwords, setup access-point passwords, and PINs are write-only and never returned by status, diagnostics, or backup export.
 - **Standby modes:** Network standby keeps Wi-Fi available. Eco standby disconnects Wi-Fi until a physical wake.
@@ -220,7 +220,7 @@ Wi-Fi-capable Arduino-Pico targets can build a local browser control room and JS
 ### Browser pages and controls
 
 - **Dashboard:** Mirrors Standard, Stats, Dim, Scope, CPU, Memory, and Flash views with live telemetry where available.
-- **Control:** Provides large start, stop, standby, speed, and pitch controls without the full settings surface.
+- **Control:** Shows large start, stop, standby, speed, and pitch controls without the full settings page.
 - **Settings:** Builds global and per-speed controls from the firmware schema and filters them to the compiled features and output backend.
 - **Calibrate:** Groups speed frequency, phase, startup kick, braking, and amplitude tuning into task-based steps.
 - **Network:** Edits station, access-point, addressing, standby, and access-control settings.
@@ -233,14 +233,14 @@ Wi-Fi-capable Arduino-Pico targets can build a local browser control room and JS
 - **Emergency control:** Current state and emergency stop remain available in the sticky control bar.
 - **Output-aware controls:** Bridge builds show driver lifecycle, fault snapshot, phase vectors, headroom and clipping. Linear builds show DMA and waveform status and expose only their compiled relay controls.
 
-### Settings workflow and accessibility
+### Settings and accessibility
 
 - **Search and help:** Schema settings can be found by label, key, or help text. Help includes purpose, range, units, choices, key name, and relevant safety context.
 - **Staged editing:** Settings and network pages track pending changes, support discard, review changes before save, and show validation errors.
 - **Apply timing:** Help distinguishes immediate changes from values applied on the next start, stop, or relay transition.
 - **Write failures:** Settings, preset, network, runtime-reset, and factory-reset operations report LittleFS failures instead of presenting false success.
-- **Themes:** System, Light, Dark, and High Contrast themes are provided.
-- **Responsive layout:** The control-room interface uses restrained instrument-style panels, grouped primary and secondary tools, and mobile layouts which keep drive controls usable on narrow screens.
+- **Themes:** System, Light, Dark, and High Contrast themes are available.
+- **Responsive layout:** On narrow screens, the interface stacks panels and keeps the drive controls usable.
 - **Accessibility:** Large controls, visible focus, reduced-motion support, semantic grouping, text status indicators, and labelled validation errors are included. Live refresh avoids replacing a focused form.
 - **Telemetry:** Server-Sent Events provide live status with normal JSON refresh retained as a fallback. Chart controls include a grid, legend, and selectable data series.
 
@@ -266,7 +266,7 @@ Network setup and access-control details are in [Web interface](web-interface.md
 - **Schema migration:** Known older layouts are migrated only when version, size, and CRC match the expected structure. Unsupported or damaged payloads are rejected.
 - **Known-good rollback:** Explicit saves retain the previous bootable configuration and mark the new file pending. The new settings are confirmed only after Core 1 begins servicing waveform buffers on the next boot.
 - **Five presets:** The stored directory and all interfaces use exactly five motor-tuning slots; other `MAX_PRESET_SLOTS` values are rejected at compile time.
-- **Preset actions:** Local-display, Serial Monitor, and web workflows can load, save, rename, clear, import, export, preview, and compare presets as applicable.
+- **Preset actions:** The local display, Serial Monitor, and web interface can load, save, rename, clear, import, export, preview, and compare presets where supported.
 - **Preset names:** Names contain up to 16 characters.
 - **Preset contents:** Per-speed frequency, limits, phase, gain, filtering, amplitude, startup and closed-loop tuning are stored with global topology, phase count, V/f, ramping, braking and output tuning.
 - **Closed-loop preset import:** Current preset JSON stores three per-speed tuning records. Older single-value closed-loop tuning keys are accepted and copied into all three speeds.
@@ -274,7 +274,7 @@ Network setup and access-control details are in [Web interface](web-interface.md
 - **Critical confirmations:** Destructive or safety-sensitive actions use confirmation pages before applying the change.
 - **Factory reset:** Reset requires confirmation, refuses to run while the motor is moving, forces output off, formats LittleFS, and restores defaults.
 - **Safe Mode:** Holding the primary encoder at power-on bypasses saved settings and starts conservative factory values in RAM with zero initial amplitude and Wi-Fi off.
-- **Safe Mode persistence:** Settings, presets, runtime, boot confirmation, network configuration, and error logs remain read-only for the complete Safe Mode session.
+- **Safe Mode persistence:** Settings, presets, runtime, boot confirmation, network configuration, and error logs remain read-only for the whole Safe Mode session.
 - **Recovery:** Serial diagnostics remain available in Safe Mode when `SERIAL_MONITOR_ENABLE` is `1`. The local-display exit action, when a display is compiled, reboots and attempts a normal flash load.
 - **Flash wear:** Live tuning stays in RAM until saved, and speed-selection writes are deferred. LittleFS wear levelling does not replace the need to avoid repeated saves.
 
@@ -284,8 +284,8 @@ Storage scope and recovery behaviour are in [Settings and presets](settings-and-
 
 - **Compile-time standby:** `ENABLE_STANDBY` includes or removes standby behaviour and its menu controls. A build without it starts in Stopped.
 - **Automatic standby:** A 0-60 minute delay can enter standby while stopped; zero disables it.
-- **Auto Boot:** The controller can bypass standby at boot.
-- **Auto Start:** The motor can start after boot or wake.
+- **Auto boot:** The controller can bypass standby at boot.
+- **Auto start:** The motor can start after boot or wake.
 - **Display sleep:** Standby display delays range from immediate sleep to ten minutes.
 - **Screensaver:** The display can run Bounce, Matrix, or Lissajous mode instead of sleeping.
 - **Bridge standby:** The power-stage enable paths are made inactive while logical standby remains available to the UI.
@@ -293,7 +293,7 @@ Storage scope and recovery behaviour are in [Settings and presets](settings-and-
 - **Linear mute control:** Mute relays can follow standby or motor start and stop, use active-high or active-low polarity, and wait 0-10 seconds after power-on.
 - **Staggered switching:** SPST relay outputs change one stage at a time. DPDT mode uses two relay controls and is incompatible with four-channel support.
 - **Relay testing:** Supported linear builds can energise one output stage at a time while waveform output is disabled. Tests are blocked during motion and after a critical fault.
-- **Low-power idle:** Standby avoids motor drive and display work according to the selected display and network modes.
+- **Low-power idle:** Standby avoids motor drive. Display and network activity follow their selected standby modes.
 
 ## Amplifier monitoring and thermal safety
 
@@ -304,7 +304,7 @@ Storage scope and recovery behaviour are in [Settings and presets](settings-and-
 - **Warning threshold:** The warning defaults to 65°C, records `ERR_AMP_THERMAL`, and re-arms after temperature falls 5°C below the threshold.
 - **Shutdown threshold:** The shutdown defaults to 75°C. A shutdown-temperature reading or unhealthy thermal input performs an emergency stop and latches the critical interlock until reboot.
 - **Validation:** Warning and shutdown values are limited to 30-120°C with at least 1°C between them.
-- **Status:** Local-display errors, Serial Monitor, web status, telemetry, diagnostics, and Bench expose temperature and thermal state when compiled.
+- **Status:** Local-display errors, Serial Monitor, web status, telemetry, diagnostics, and Bench show temperature and thermal state when compiled.
 
 Pins and limits are listed in [Build and hardware configuration](build-configuration.md).
 
@@ -322,7 +322,7 @@ Pins and limits are listed in [Build and hardware configuration](build-configura
 
 ## Error handling and recovery
 
-- **Initialisation checks:** Display and storage failures are reported through the available surfaces. Power-stage faults, feedback signal faults, network state, and compiled monitor faults are reported by their runtime checks.
+- **Initialisation checks:** Display and storage failures appear on the local display, Serial Monitor, or web interface when those interfaces are available. Runtime checks report power-stage, feedback, network, and monitor faults.
 - **Range validation:** Loaded, imported, serial, menu, and web settings pass through the relevant range and relationship checks.
 - **On-screen errors:** Error display can be enabled or disabled, its duration is configurable, and the encoder clears the current message.
 - **Persistent log:** Stored entries can be viewed and cleared from the local display, Serial Monitor, and web controls.

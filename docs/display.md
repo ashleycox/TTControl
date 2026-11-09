@@ -88,7 +88,7 @@ arduino-cli compile --fqbn rp2040:rp2040:pimoroni_pico_plus_2 \
   --build-property 'compiler.cpp.extra_flags=-DDISPLAY_DRIVER=0' .
 ```
 
-The selected driver, transport, wiring profile, physical dimensions, availability and power state are printed during startup and by the Serial Monitor `status` command. Web diagnostics on Wi-Fi builds also report whether the backend represents a physical panel and whether it provides power, brightness and colour capabilities.
+Startup output and the Serial Monitor `status` command show the selected driver, transport, wiring profile, physical dimensions, availability, and power state. Web diagnostics on Wi-Fi builds also report whether the backend has a physical panel and supports power, brightness, or colour control.
 
 ## I2C wiring
 
@@ -211,7 +211,7 @@ Enabling `CLOSED_LOOP_SPEED_ENABLE=1` in that build produces a compile-time pin-
 
 `ui.update()` handles input, timeouts and display policy. `ui.render()` runs after the motor, feedback, network, web and system-monitor services in the Core 0 loop. `DisplayManager` skips unchanged frames and enforces `DISPLAY_MAX_FPS` before dispatching to the selected backend. At native size or when scaling up, the backend redraws only changed horizontal runs. Buffered OLED libraries then apply their own panel-transfer policy. A forced refresh or downscaled frame redraws the complete viewport.
 
-The display UI provides:
+The display UI includes:
 
 - running, modal, menu, sweep, and critical-fault screens wake the panel;
 - the first input from Dim mode wakes the normal dashboard without changing speed;

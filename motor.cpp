@@ -815,7 +815,7 @@ void MotorController::toggleStandby() {
 
         // Save Total Runtime (Silent)
         if (!settings.saveRuntimeState() && !safeModeActive) {
-            errorHandler.report(ERR_SETTINGS_CORRUPT, "Runtime settings save failed", false);
+            errorHandler.report(ERR_SETTINGS_CORRUPT, "Runtime settings could not be saved", false);
         }
     }
     currentMotorState = _state;
@@ -1139,7 +1139,7 @@ bool MotorController::applyClosedLoopTuningSuggestion(char* out, size_t outSize)
             break;
         }
         default:
-            if (out && outSize > 0) snprintf(out, outSize, "No automatic tuning change is available.");
+            if (out && outSize > 0) snprintf(out, outSize, "No safe automatic change is available.");
             return false;
     }
 
@@ -1151,7 +1151,7 @@ bool MotorController::applyClosedLoopTuningSuggestion(char* out, size_t outSize)
     }
     return true;
 #else
-    if (out && outSize > 0) snprintf(out, outSize, "Closed loop is not compiled in.");
+    if (out && outSize > 0) snprintf(out, outSize, "This build does not include closed-loop control.");
     return false;
 #endif
 }
@@ -1178,7 +1178,7 @@ const char* MotorController::closedLoopTuneStepName(uint8_t step) const {
 const char* MotorController::closedLoopTuneInstruction(uint8_t step) const {
     switch (step) {
         case CLOSED_LOOP_TUNE_SENSOR:
-            return "Rotate exactly one platter revolution, then advance.";
+            return "Turn the platter exactly once, then continue.";
         case CLOSED_LOOP_TUNE_MONITOR:
             return "Run the motor and confirm stable measured RPM.";
         case CLOSED_LOOP_TUNE_KP:
@@ -1190,7 +1190,7 @@ const char* MotorController::closedLoopTuneInstruction(uint8_t step) const {
         case CLOSED_LOOP_TUNE_VERIFY:
             return "Run a full session and check lock, error, and dropouts.";
         default:
-            return "Start tuning to begin the guided workflow.";
+            return "Start tuning to begin the guided setup.";
     }
 }
 
@@ -1213,7 +1213,7 @@ uint8_t MotorController::buildClosedLoopRecommendation(char* out, size_t outSize
         return CLOSED_LOOP_SUGGEST_APPLY_SETUP;
     }
     if (setup.active) {
-        snprintf(out, outSize, "Rotate one full revolution; captured %ld counts.",
+        snprintf(out, outSize, "Turn the platter once; captured %ld counts.",
             (long)setup.countDelta);
         return CLOSED_LOOP_SUGGEST_NONE;
     }
@@ -1266,7 +1266,7 @@ uint8_t MotorController::buildClosedLoopRecommendation(char* out, size_t outSize
         _closedLoopMetrics.peakAbsErrorRpm);
     return CLOSED_LOOP_SUGGEST_NONE;
 #else
-    if (out && outSize > 0) snprintf(out, outSize, "Closed loop is not compiled in.");
+    if (out && outSize > 0) snprintf(out, outSize, "This build does not include closed-loop control.");
     return CLOSED_LOOP_SUGGEST_NONE;
 #endif
 }
@@ -1580,7 +1580,7 @@ bool MotorController::getBaseFrequencyCalibration(float& currentHz,
     return true;
 #else
     currentHz = proposedHz = averageCorrectionHz = 0.0f;
-    if (out && outSize > 0) snprintf(out, outSize, "Closed loop is not compiled in.");
+    if (out && outSize > 0) snprintf(out, outSize, "This build does not include closed-loop control.");
     return false;
 #endif
 }

@@ -38,7 +38,7 @@ void AmplifierMonitor::update() {
     if (_shutdown) return;
     _thermalOk = hal.digitalRead(PIN_AMP_THERM_OK) == HIGH;
     if (!_thermalOk) {
-        shutdownOutputs("Amp thermal cutout");
+        shutdownOutputs("Amplifier thermal cut-out");
         return;
     }
 
@@ -54,13 +54,13 @@ void AmplifierMonitor::update() {
     }
 
     if (_temperatureC >= shutdownThresholdC) {
-        shutdownOutputs("Amp over temperature");
+        shutdownOutputs("Amplifier temperature too high");
         return;
     }
 
     if (!_warned && _temperatureC >= warnThresholdC) {
         _warned = true;
-        errorHandler.report(ERR_AMP_THERMAL, "Amp temperature high", false);
+        errorHandler.report(ERR_AMP_THERMAL, "Amplifier temperature high", false);
     }
 
     if (_temperatureC < (warnThresholdC - AMP_TEMP_WARN_HYSTERESIS_C)) {

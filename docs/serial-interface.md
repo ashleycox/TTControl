@@ -66,7 +66,7 @@ These commands are present when `CLOSED_LOOP_SPEED_ENABLE` is `1`.
 
 ### Wi-Fi commands
 
-These operations are available when network support is enabled. In a non-network build, `wifi` and `wifi help` identify Wi-Fi as unavailable. Safe Mode keeps Wi-Fi off, including scans. Quote SSIDs and passwords containing spaces. Passwords are never printed by status or configuration commands.
+Wi-Fi builds include these commands. In a non-network build, `wifi` and `wifi help` report that Wi-Fi is unavailable. Safe Mode keeps Wi-Fi off, including scans. Quote SSIDs and passwords containing spaces. Status and configuration commands never print passwords.
 
 | Command | Description |
 | :--- | :--- |
@@ -211,7 +211,7 @@ These keys are registered when `CLOSED_LOOP_SPEED_ENABLE` is `1`. Per-speed valu
 
 ## Input injection
 
-The single-character test controls are useful when exercising the interface over Serial Monitor:
+Use these single-character controls to test the interface over Serial Monitor:
 
 | Key | Action |
 | :--- | :--- |

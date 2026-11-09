@@ -422,7 +422,7 @@ void MenuText::getValueString(char* buffer, size_t size) const {
 
     if (_editing) {
         if (_temp[_cursorPos] == MENU_TEXT_SHIFT_TOKEN) {
-            snprintf(buffer, size, "%s Shift", _uppercase ? "U" : "L");
+            snprintf(buffer, size, "%s shift", _uppercase ? "U" : "L");
             return;
         }
 

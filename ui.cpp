@@ -348,14 +348,14 @@ void UserInterface::handleInput() {
         } else if (evt == EVT_SELECT || evt == EVT_DOUBLE_CLICK) {
             motor.stopOutputSweep(true);
             if (settings.save(false, true)) {
-                showMessage("Locked & Saved!", 2000);
+                showMessage("Saved and locked", 2000);
                 exitMenu();
             } else {
-                showError(safeModeActive ? "Safe Mode Read Only" : "Save Failed", 2000);
+                showError(safeModeActive ? "Safe Mode: read-only" : "Save failed", 2000);
             }
         } else if (evt == EVT_BACK || evt == EVT_EXIT) {
             motor.stopOutputSweep(false);
-            showMessage("Sweep Cancelled", 1500);
+            showMessage("Sweep cancelled", 1500);
         }
         // Encoder rotation is intentionally ignored during the sweep so the diagnostic value is controlled only by the configured sweep range.
         return;
@@ -392,7 +392,7 @@ void UserInterface::handleInput() {
     if (locked) {
         if (((!_inMenu && evt == EVT_SELECT) || startStopButton) && motor.isRunning()) {
             motor.stop();
-            showMessage("Locked Stop", 1000);
+            showMessage("Stopped while locked", 1000);
             return;
         }
 
@@ -404,7 +404,7 @@ void UserInterface::handleInput() {
         if (!_inMenu) {
             if (evt == EVT_DOUBLE_CLICK) enterMenu();
             else if (evt != EVT_NONE || delta != 0 || speedButton || startStopButton) {
-                showMessage("UI Locked", 1000);
+                showMessage("UI locked", 1000);
             }
             return;
         }
@@ -494,7 +494,7 @@ void UserInterface::handleInput() {
         uint32_t duration = millis() - pitchBtnDownTime;
         if (duration >= 2000) {
             motor.resetPitch();
-            showMessage("Pitch Reset", 1000);
+            showMessage("Pitch reset", 1000);
         } else if (duration > 50) {
             motor.togglePitchRange();
             char buf[16];
@@ -637,7 +637,7 @@ void UserInterface::dumpDisplayToSerial() {
     if (millis() - lastDump < 1000) return;
     lastDump = millis();
 
-    Serial.println("\n--- Display Mirror ---");
+    Serial.println("\n--- Display mirror ---");
     int stepX = (uiWidth() + 119) / 120;
     int stepY = (uiHeight() + 31) / 32;
     if (stepX < 1) stepX = 1;

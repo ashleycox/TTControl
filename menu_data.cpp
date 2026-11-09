@@ -93,25 +93,25 @@ static const char* const closedLoopPitchTargetLabels[] = {"Fixed", "Follow"};
 #endif
 
 #if ENABLE_STANDBY && ENABLE_MUTE_RELAYS && ENABLE_DPDT_RELAYS
-static const char* const relayTestLabels[] = {"All Off", "Standby", "DPDT 1", "DPDT 2"};
+static const char* const relayTestLabels[] = {"All off", "Standby", "DPDT 1", "DPDT 2"};
 #elif ENABLE_STANDBY && ENABLE_MUTE_RELAYS
 #if ENABLE_4_CHANNEL_SUPPORT
-static const char* const relayTestLabels[] = {"All Off", "Standby", "Mute A", "Mute B", "Mute C", "Mute D"};
+static const char* const relayTestLabels[] = {"All off", "Standby", "Mute A", "Mute B", "Mute C", "Mute D"};
 #else
-static const char* const relayTestLabels[] = {"All Off", "Standby", "Mute A", "Mute B", "Mute C"};
+static const char* const relayTestLabels[] = {"All off", "Standby", "Mute A", "Mute B", "Mute C"};
 #endif
 #elif ENABLE_MUTE_RELAYS && ENABLE_DPDT_RELAYS
-static const char* const relayTestLabels[] = {"All Off", "DPDT 1", "DPDT 2"};
+static const char* const relayTestLabels[] = {"All off", "DPDT 1", "DPDT 2"};
 #elif ENABLE_MUTE_RELAYS
 #if ENABLE_4_CHANNEL_SUPPORT
-static const char* const relayTestLabels[] = {"All Off", "Mute A", "Mute B", "Mute C", "Mute D"};
+static const char* const relayTestLabels[] = {"All off", "Mute A", "Mute B", "Mute C", "Mute D"};
 #else
-static const char* const relayTestLabels[] = {"All Off", "Mute A", "Mute B", "Mute C"};
+static const char* const relayTestLabels[] = {"All off", "Mute A", "Mute B", "Mute C"};
 #endif
 #elif ENABLE_STANDBY
-static const char* const relayTestLabels[] = {"All Off", "Standby"};
+static const char* const relayTestLabels[] = {"All off", "Standby"};
 #else
-static const char* const relayTestLabels[] = {"All Off"};
+static const char* const relayTestLabels[] = {"All off"};
 #endif
 static const size_t relayTestLabelCount = sizeof(relayTestLabels) / sizeof(relayTestLabels[0]);
 static uint8_t relayTestStage = 0;
@@ -146,9 +146,9 @@ static void addClosedLoopItem(MenuPage* page, MenuItem* item) {
 
 void updateSpeedLabel() {
     // Main menu's first item doubles as the "which speed am I editing" selector.
-    if (menuShadowSpeedIndex == 0) snprintf(speedLabelBuffer, sizeof(speedLabelBuffer), "Edit Speed: 33");
-    else if (menuShadowSpeedIndex == 1) snprintf(speedLabelBuffer, sizeof(speedLabelBuffer), "Edit Speed: 45");
-    else snprintf(speedLabelBuffer, sizeof(speedLabelBuffer), "Edit Speed: 78");
+    if (menuShadowSpeedIndex == 0) snprintf(speedLabelBuffer, sizeof(speedLabelBuffer), "Edit speed: 33");
+    else if (menuShadowSpeedIndex == 1) snprintf(speedLabelBuffer, sizeof(speedLabelBuffer), "Edit speed: 45");
+    else snprintf(speedLabelBuffer, sizeof(speedLabelBuffer), "Edit speed: 78");
 
     if (menuSpeedSelector) {
         menuSpeedSelector->setLabel(speedLabelBuffer);
@@ -193,7 +193,7 @@ void commitMenuShadowSettings() {
 
 void saveMenuChangesAndExit() {
     if (motor.getState() == STATE_STOPPING) {
-        ui.showError("Braking in Progress", 1500);
+        ui.showError("Braking in progress", 1500);
         return;
     }
     // Normalize and protected-save because these changes can affect hardware startup on the next boot.
@@ -202,7 +202,7 @@ void saveMenuChangesAndExit() {
     settings.normalize();
     motor.applySettings();
     if (!settings.save(false, true)) {
-        ui.showError(safeModeActive ? "Safe Mode Read Only" : "Save Failed", 2000);
+        ui.showError(safeModeActive ? "Safe Mode: read-only" : "Save failed", 2000);
         return;
     }
     ui.exitMenu();
@@ -210,7 +210,7 @@ void saveMenuChangesAndExit() {
 
 void cancelMenuChangesAndExit() {
     if (motor.getState() == STATE_STOPPING) {
-        ui.showError("Braking in Progress", 1500);
+        ui.showError("Braking in progress", 1500);
         return;
     }
     motor.endRelayTest();
@@ -236,18 +236,18 @@ void actionCancelExit() {
 
 void actionFactoryReset() {
     if (motor.isMoving()) {
-        ui.showError("Stop Motor First", 2000);
+        ui.showError("Stop the motor first", 2000);
         return;
     }
     // Confirmation keeps the destructive filesystem format behind a second click.
-    ui.showConfirm("Factory Reset?", [](){
+    ui.showConfirm("Factory reset?", [](){
         if (motor.isMoving()) {
-            ui.showError("Stop Motor First", 2000);
+            ui.showError("Stop the motor first", 2000);
             return;
         }
         motor.emergencyStop();
         if (!settings.factoryReset()) {
-            ui.showError("Reset Failed", 2000);
+            ui.showError("Reset failed", 2000);
             return;
         }
         settings.load();
@@ -255,7 +255,7 @@ void actionFactoryReset() {
         motor.applySettings();
 #if NETWORK_ENABLE
         if (!networkManager.resetDefaults()) {
-            ui.showError("Network Reset Failed", 2000);
+            ui.showError("Network reset failed", 2000);
             return;
         }
         networkManager.restart();
@@ -276,7 +276,7 @@ void actionUnlockDevice() {
         ui.exitMenu();
     } else {
         clearUnlockPin();
-        ui.showMessage("Wrong PIN", 1500);
+        ui.showMessage("Incorrect PIN", 1500);
     }
 }
 
@@ -286,7 +286,7 @@ static bool saveMenuNetworkConfig(const NetworkConfig& candidate) {
     config = candidate;
     if (!networkManager.save()) {
         config = previous;
-        ui.showError(safeModeActive ? "Safe Mode Read Only" : "Save Failed", 2000);
+        ui.showError(safeModeActive ? "Safe Mode: read-only" : "Save failed", 2000);
         return false;
     }
 
@@ -301,17 +301,17 @@ static bool saveMenuNetworkConfig(const NetworkConfig& candidate) {
 static void saveSecurityPin() {
     size_t length = strlen(securityPinBuffer);
     if (length < 4 || length > NETWORK_WEB_PIN_MAX) {
-        ui.showMessage("PIN 4-8 chars", 1500);
+        ui.showMessage("PIN: 4-8 characters", 1500);
         return;
     }
     NetworkConfig candidate = networkManager.getConfig();
     memcpy(candidate.webPin, securityPinBuffer, length + 1);
-    if (saveMenuNetworkConfig(candidate)) ui.showMessage("PIN Saved", 1000);
+    if (saveMenuNetworkConfig(candidate)) ui.showMessage("PIN saved", 1000);
 }
 
 static void actionEnterSecurity() {
     // Rebuild this page on every entry so Lock/State lines reflect current state.
-    if (!pageSecurity) pageSecurity = new MenuPage("UI Lock");
+    if (!pageSecurity) pageSecurity = new MenuPage("UI lock");
     pageSecurity->clear();
 
     const NetworkConfig& cfg = networkManager.getConfig();
@@ -323,29 +323,29 @@ static void actionEnterSecurity() {
     pageSecurity->addItem(new MenuText("PIN", securityPinBuffer, NETWORK_WEB_PIN_MAX));
     pageSecurity->addItem(new MenuAction("Save PIN", saveSecurityPin));
 
-    MenuAction* enableLock = new MenuAction("Enable Lock", [](){
+    MenuAction* enableLock = new MenuAction("Enable lock", [](){
         NetworkConfig candidate = networkManager.getConfig();
         candidate.deviceLockEnabled = true;
         if (saveMenuNetworkConfig(candidate)) {
-            ui.showMessage("Lock Enabled", 1000);
+            ui.showMessage("Lock enabled", 1000);
             ui.exitMenu();
         }
     });
     enableLock->setVisibleWhen([](){ return !networkManager.isDeviceLockEnabled(); });
     pageSecurity->addItem(enableLock);
 
-    MenuAction* disableLock = new MenuAction("Disable Lock", [](){
+    MenuAction* disableLock = new MenuAction("Disable lock", [](){
         NetworkConfig candidate = networkManager.getConfig();
         candidate.deviceLockEnabled = false;
         if (saveMenuNetworkConfig(candidate)) {
-            ui.showMessage("Lock Disabled", 1000);
+            ui.showMessage("Lock disabled", 1000);
             actionEnterSecurity();
         }
     });
     disableLock->setVisibleWhen([](){ return networkManager.isDeviceLockEnabled(); });
     pageSecurity->addItem(disableLock);
 
-    MenuAction* lockNow = new MenuAction("Lock Now", [](){
+    MenuAction* lockNow = new MenuAction("Lock now", [](){
         networkManager.lockDevice();
         ui.showMessage("Locked", 1000);
         ui.exitMenu();
@@ -363,26 +363,26 @@ void actionClearLog() {
     if (errorHandler.clearLogs()) {
         // Return to the parent so re-entering the log page rebuilds it empty.
         ui.back();
-        ui.showMessage("Log Cleared", 2000);
+        ui.showMessage("Log cleared", 2000);
     } else {
-        ui.showError(safeModeActive ? "Safe Mode Read Only" : "Clear Failed", 2000);
+        ui.showError(safeModeActive ? "Safe Mode: read-only" : "Clear failed", 2000);
     }
 }
 
 void actionEnterErrorLog() {
     // Create page on demand and rebuild it from the current log contents.
-    if (!pageErrorLog) pageErrorLog = new MenuPage("Error Log");
+    if (!pageErrorLog) pageErrorLog = new MenuPage("Error log");
 
     pageErrorLog->clear();
 
     // Add Clear action first so it is reachable even when the log is long.
-    pageErrorLog->addItem(new MenuAction("Clear Log", actionClearLog));
+    pageErrorLog->addItem(new MenuAction("Clear log", actionClearLog));
 
     std::vector<String> lines;
     errorHandler.getLogLines(lines);
 
     if (lines.empty()) {
-        pageErrorLog->addItem(new MenuInfo("No Errors"));
+        pageErrorLog->addItem(new MenuInfo("No errors"));
     } else {
         for (const auto& line : lines) {
             // MenuDynamicInfo owns a copy of each generated log line.
@@ -411,33 +411,33 @@ void buildPresetSlotMenu(int slot) {
     // Loading a preset replaces active settings and protected-saves it as boot settings so the selected preset survives restart.
     pageSlot->addItem(new MenuAction("Load", [](){
         if (motor.getState() == STATE_STOPPING) {
-            ui.showError("Braking in Progress", 1500);
+            ui.showError("Braking in progress", 1500);
             return;
         }
         const GlobalSettings previous = settings.get();
         if (!settings.loadPreset(currentSlot)) {
-            ui.showError(safeModeActive ? "Safe Mode Read Only" : "Preset Unavailable", 2000);
+            ui.showError(safeModeActive ? "Safe Mode: read-only" : "Preset Unavailable", 2000);
             return;
         }
         if (!settings.save(false, true)) {
             settings.get() = previous;
-            ui.showError("Save Failed", 2000);
+            ui.showError("Save failed", 2000);
             return;
         }
         motor.applySettings();
-        ui.showMessage("Loaded!", 2000);
+        ui.showMessage("Preset loaded", 2000);
         ui.exitMenu();
     }));
 
     // Save writes the active settings snapshot to the chosen slot.
     pageSlot->addItem(new MenuAction("Save", [](){
-        ui.showConfirm("Overwrite?", [](){
+        ui.showConfirm("Overwrite preset?", [](){
             commitMenuShadowSettings();
             if (settings.savePreset(currentSlot)) {
-                ui.showMessage("Saved!", 2000);
+                ui.showMessage("Preset saved", 2000);
                 ui.back();
             } else {
-                ui.showError(safeModeActive ? "Safe Mode Read Only" : "Save Failed", 2000);
+                ui.showError(safeModeActive ? "Safe Mode: read-only" : "Save failed", 2000);
             }
         });
     }));
@@ -450,19 +450,19 @@ void buildPresetSlotMenu(int slot) {
     pageSlot->addItem(new MenuText("Rename", nameBuffer, 16));
 
     // MenuText only updates nameBuffer; Apply Name commits it to settings.
-    pageSlot->addItem(new MenuAction("Apply Name", [](){
-        if (settings.renamePreset(currentSlot, nameBuffer)) ui.showMessage("Renamed!", 1000);
-        else ui.showError(safeModeActive ? "Safe Mode Read Only" : "Save Failed", 2000);
+    pageSlot->addItem(new MenuAction("Apply name", [](){
+        if (settings.renamePreset(currentSlot, nameBuffer)) ui.showMessage("Preset renamed", 1000);
+        else ui.showError(safeModeActive ? "Safe Mode: read-only" : "Save failed", 2000);
     }));
 
     // Reset Action
     pageSlot->addItem(new MenuAction("Clear", [](){
-        ui.showConfirm("Clear Slot?", [](){
+        ui.showConfirm("Clear preset?", [](){
             if (settings.resetPreset(currentSlot)) {
-                ui.showMessage("Cleared!", 2000);
+                ui.showMessage("Preset cleared", 2000);
                 ui.back();
             } else {
-                ui.showError(safeModeActive ? "Safe Mode Read Only" : "Clear Failed", 2000);
+                ui.showError(safeModeActive ? "Safe Mode: read-only" : "Clear failed", 2000);
             }
         });
     }));
@@ -489,19 +489,19 @@ void actionEnterPresets() {
 }
 
 void actionEnterSweep() {
-    if (!pageSweep) pageSweep = new MenuPage("Output Sweep");
+    if (!pageSweep) pageSweep = new MenuPage("Output sweep");
     pageSweep->clear();
     pageSweep->addItem(new MenuByte("Parameter", &sweepParameter, 0, MotorController::SWEEP_GAIN_D,
         sweepParameterLabels, MotorController::SWEEP_GAIN_D + 1));
     pageSweep->addItem(new MenuFloat("Minimum", &sweepMinimum, 1.0, -360.0, 360.0));
     pageSweep->addItem(new MenuFloat("Maximum", &sweepMaximum, 1.0, -360.0, 360.0));
     pageSweep->addItem(new MenuFloat("Speed/s", &sweepSpeed, 0.1, 0.1, 10.0));
-    pageSweep->addItem(new MenuAction("Start Sweep", [](){
+    pageSweep->addItem(new MenuAction("Start sweep", [](){
         settings.get().speeds[menuShadowSpeedIndex] = menuShadowSettings;
         motor.setSpeed((SpeedMode)menuShadowSpeedIndex);
         if (!motor.startOutputSweep((MotorController::OutputSweepParameter)sweepParameter,
                 sweepMinimum, sweepMaximum, sweepSpeed)) {
-            ui.showError("Invalid Sweep", 2000);
+            ui.showError("Invalid sweep", 2000);
         }
     }));
     pageSweep->addItem(new MenuAction("Back", [](){ ui.back(); }));
@@ -510,9 +510,9 @@ void actionEnterSweep() {
 
 static void actionShowPowerStageStatus() {
 #if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_3PWM_BRIDGE
-    if (!pagePowerStageStatus) pagePowerStageStatus = new MenuPage("Driver Status");
+    if (!pagePowerStageStatus) pagePowerStageStatus = new MenuPage("Driver status");
 #else
-    if (!pagePowerStageStatus) pagePowerStageStatus = new MenuPage("Output Status");
+    if (!pagePowerStageStatus) pagePowerStageStatus = new MenuPage("Output status");
 #endif
     pagePowerStageStatus->clear();
     pagePowerStageStatus->addItem(new MenuDynamicInfo(String("Mode: ") + powerStage.backendName()));
@@ -550,22 +550,22 @@ static void actionResetOutputTune() {
     for (int channel = 0; channel < 4; channel++) {
         menuShadowSettings.channelAmplitude[channel] = 100;
     }
-    ui.showMessage("Tune Defaults Set", 1200);
+    ui.showMessage("Tuning defaults set", 1200);
 }
 
 void actionEnterBrakeTune() {
     // Brake Tune edits global brake settings live so the user can start/stop the motor repeatedly, then explicitly save the final tune.
-    if (!pageBrakeTune) pageBrakeTune = new MenuPage("Brake Tune");
+    if (!pageBrakeTune) pageBrakeTune = new MenuPage("Brake tune");
     pageBrakeTune->clear();
 
-    pageBrakeTune->addItem(new MenuInfo("Tune, Test, Save"));
+    pageBrakeTune->addItem(new MenuInfo("Tune, test, save"));
     pageBrakeTune->addItem(new MenuByte("Mode", &settings.get().brakeMode, 0, 3, brakeModeLabels, 4));
 
     MenuItem* brakeDuration = new MenuFloat("Duration", &settings.get().brakeDuration, 0.1, 0.0, 10.0);
     brakeDuration->setVisibleWhen([](){ return settings.get().brakeMode != BRAKE_OFF; });
     pageBrakeTune->addItem(brakeDuration);
 
-    MenuItem* brakePulse = new MenuFloat("Pulse Gap", &settings.get().brakePulseGap, 0.1, 0.1, 2.0);
+    MenuItem* brakePulse = new MenuFloat("Pulse gap", &settings.get().brakePulseGap, 0.1, 0.1, 2.0);
     brakePulse->setVisibleWhen([](){ return settings.get().brakeMode == BRAKE_PULSE; });
     pageBrakeTune->addItem(brakePulse);
 
@@ -581,24 +581,24 @@ void actionEnterBrakeTune() {
     brakeCutoff->setVisibleWhen([](){ return settings.get().brakeMode == BRAKE_SOFT_STOP; });
     pageBrakeTune->addItem(brakeCutoff);
 
-    pageBrakeTune->addItem(new MenuAction("Start Motor", [](){
+    pageBrakeTune->addItem(new MenuAction("Start motor", [](){
         if (motor.isStandby()) motor.toggleStandby();
         motor.start();
-        ui.showMessage("Motor Starting", 1000);
+        ui.showMessage("Starting motor", 1000);
     }));
 
-    pageBrakeTune->addItem(new MenuAction("Brake Stop", [](){
+    pageBrakeTune->addItem(new MenuAction("Brake stop", [](){
         if (motor.isRunning()) {
             motor.stop();
-            ui.showMessage("Brake Test", 1000);
+            ui.showMessage("Brake test running", 1000);
         } else {
-            ui.showError("Not Running", 1000);
+            ui.showError("Motor is not running", 1000);
         }
     }));
 
-    pageBrakeTune->addItem(new MenuAction("Save Brake", [](){
-        if (settings.save(false, true)) ui.showMessage("Brake Saved", 1000);
-        else ui.showError(safeModeActive ? "Safe Mode Read Only" : "Save Failed", 2000);
+    pageBrakeTune->addItem(new MenuAction("Save brake", [](){
+        if (settings.save(false, true)) ui.showMessage("Brake settings saved", 1000);
+        else ui.showError(safeModeActive ? "Safe Mode: read-only" : "Save failed", 2000);
     }));
 
     pageBrakeTune->addItem(new MenuAction("Back", [](){ ui.back(); }));
@@ -608,27 +608,27 @@ void actionEnterBrakeTune() {
 void actionEnterRelayTest() {
     // Relay test is refused while the motor is moving and disables waveform output before any relay stage is selected.
     if (!motor.beginRelayTest()) {
-        ui.showError("Stop Motor First", 2000);
+        ui.showError("Stop the motor first", 2000);
         return;
     }
 
     relayTestStage = 0;
-    if (!pageRelayTest) pageRelayTest = new MenuPage("Relay Test");
+    if (!pageRelayTest) pageRelayTest = new MenuPage("Relay test");
     pageRelayTest->clear();
 
-    pageRelayTest->addItem(new MenuInfo("Waveform Off"));
+    pageRelayTest->addItem(new MenuInfo("Waveform off"));
     uint8_t maxStage = motor.getRelayTestStageCount();
     if (maxStage > 0) maxStage--;
     pageRelayTest->addItem(new MenuByte("Output", &relayTestStage, 0, maxStage,
         relayTestLabels, relayTestLabelCount,
         [](uint8_t stage) { motor.setRelayTestStage(stage); }));
 
-    pageRelayTest->addItem(new MenuAction("All Off", [](){
+    pageRelayTest->addItem(new MenuAction("All off", [](){
         relayTestStage = 0;
         motor.setRelayTestStage(0);
     }));
 
-    pageRelayTest->addItem(new MenuAction("Exit Test", [](){
+    pageRelayTest->addItem(new MenuAction("Exit test", [](){
         motor.endRelayTest();
         ui.back();
     }));
@@ -655,15 +655,15 @@ static bool applyMenuNetworkConfig() {
 void actionEnterNetwork() {
     // Keep live Wi-Fi and access settings unchanged until the user chooses Apply.
     if (!networkManager.isAvailable()) {
-        ui.showError("No Wi-Fi", 2000);
+        ui.showError("Wi-Fi unavailable", 2000);
         return;
     }
 
     rebuildMenuPage(pageNetwork, "Network");
-    rebuildMenuPage(pageNetworkStation, "Wi-Fi Station");
+    rebuildMenuPage(pageNetworkStation, "Wi-Fi station");
     rebuildMenuPage(pageNetworkIpPower, "Net IP/Power");
     rebuildMenuPage(pageNetworkAccessPoint, "Setup AP");
-    rebuildMenuPage(pageNetworkWeb, "Web Access");
+    rebuildMenuPage(pageNetworkWeb, "Web access");
 
     const NetworkConfig& active = networkManager.getConfig();
     memcpy(&menuNetworkBaseline, &active, sizeof(active));
@@ -682,7 +682,7 @@ void actionEnterNetwork() {
     addNavItem(pageNetwork, "Station", pageNetworkStation);
     addNavItem(pageNetwork, "IP/Power", pageNetworkIpPower);
     addNavItem(pageNetwork, "Setup AP", pageNetworkAccessPoint);
-    addNavItem(pageNetwork, "Web Access", pageNetworkWeb);
+    addNavItem(pageNetwork, "Web access", pageNetworkWeb);
 
     pageNetworkStation->addItem(new MenuText("SSID", cfg.ssid, NETWORK_SSID_MAX));
     pageNetworkStation->addItem(new MenuBool("Hidden SSID", &cfg.hiddenSsid));
@@ -691,32 +691,32 @@ void actionEnterNetwork() {
 
     pageNetworkIpPower->addItem(new MenuText("Host", cfg.hostname, NETWORK_HOSTNAME_MAX));
     pageNetworkIpPower->addItem(new MenuBool("DHCP", &cfg.dhcp));
-    pageNetworkIpPower->addItem(new MenuBool("AP Fallback", &cfg.apFallback));
+    pageNetworkIpPower->addItem(new MenuBool("AP fallback", &cfg.apFallback));
     pageNetworkIpPower->addItem(new MenuByte("Standby", &cfg.standbyMode, NETWORK_STANDBY_NETWORK, NETWORK_STANDBY_ECO, networkStandbyLabels, 2));
     addBackItem(pageNetworkIpPower);
 
     pageNetworkAccessPoint->addItem(new MenuText("AP SSID", cfg.apSsid, NETWORK_SSID_MAX));
-    pageNetworkAccessPoint->addItem(new MenuText("AP Pass", cfg.apPassword, NETWORK_PASSWORD_MAX));
-    pageNetworkAccessPoint->addItem(new MenuByte("AP Channel", &cfg.apChannel, 1, 13));
+    pageNetworkAccessPoint->addItem(new MenuText("AP pass", cfg.apPassword, NETWORK_PASSWORD_MAX));
+    pageNetworkAccessPoint->addItem(new MenuByte("AP channel", &cfg.apChannel, 1, 13));
     addBackItem(pageNetworkAccessPoint);
 
-    pageNetworkWeb->addItem(new MenuBool("ReadOnly", &cfg.readOnlyMode));
+    pageNetworkWeb->addItem(new MenuBool("Read only", &cfg.readOnlyMode));
     pageNetworkWeb->addItem(new MenuText("Web PIN", cfg.webPin, NETWORK_WEB_PIN_MAX));
-    pageNetworkWeb->addItem(new MenuByte("Web Home", &cfg.webHomePage, 0, WEB_HOME_PAGE_COUNT - 1, webHomeLabels, WEB_HOME_PAGE_COUNT));
+    pageNetworkWeb->addItem(new MenuByte("Web home", &cfg.webHomePage, 0, WEB_HOME_PAGE_COUNT - 1, webHomeLabels, WEB_HOME_PAGE_COUNT));
     pageNetworkWeb->addItem(new MenuAction("Reset PIN", [](){
         strncpy(menuNetworkConfig.webPin, NETWORK_DEFAULT_WEB_PIN, NETWORK_WEB_PIN_MAX);
         menuNetworkConfig.webPin[NETWORK_WEB_PIN_MAX] = 0;
-        ui.showMessage("PIN Reset", 1200);
+        ui.showMessage("PIN reset", 1200);
     }));
     addBackItem(pageNetworkWeb);
 
     pageNetwork->addItem(new MenuAction("Apply", [](){
-        if (applyMenuNetworkConfig()) ui.showMessage("Network Applied", 1500);
+        if (applyMenuNetworkConfig()) ui.showMessage("Network settings applied", 1500);
     }));
     pageNetwork->addItem(new MenuAction("Force AP", [](){
         menuNetworkConfig.enabled = true;
         menuNetworkConfig.mode = NETWORK_MODE_AP;
-        if (applyMenuNetworkConfig()) ui.showMessage("Setup AP On", 1500);
+        if (applyMenuNetworkConfig()) ui.showMessage("Setup AP started", 1500);
     }));
     pageNetwork->addItem(new MenuAction("Refresh", actionEnterNetwork));
     addBackItem(pageNetwork);
@@ -726,22 +726,22 @@ void actionEnterNetwork() {
 #if CLOSED_LOOP_SPEED_ENABLE
 void actionApplyClosedLoopSettings() {
     if (motor.getState() == STATE_STOPPING) {
-        ui.showError("Braking in Progress", 1500);
+        ui.showError("Braking in progress", 1500);
         return;
     }
     // Apply validates tuning and reconfigures the feedback sensor/controller.
     settings.normalize();
     motor.applySettings();
-    ui.showMessage("CL Applied", 1000);
+    ui.showMessage("Feedback applied", 1000);
 }
 
 void actionClosedLoopStatus() {
     SpeedFeedbackStatus status = speedFeedback.getStatus();
     char msg[32];
     if (!settings.get().closedLoopEnabled) {
-        snprintf(msg, sizeof(msg), "Closed Loop Off");
+        snprintf(msg, sizeof(msg), "Closed loop off");
     } else if (!status.signalValid) {
-        snprintf(msg, sizeof(msg), "No Sensor Signal");
+        snprintf(msg, sizeof(msg), "No sensor signal");
     } else {
         snprintf(msg, sizeof(msg), "%.2f RPM %s", status.filteredRpm, status.locked ? "LOCK" : "RUN");
     }
@@ -750,14 +750,14 @@ void actionClosedLoopStatus() {
 
 void actionClosedLoopSetupStart() {
     speedFeedback.beginSetupCapture();
-    ui.showMessage("Rotate 1 Rev", 1500);
+    ui.showMessage("Turn the platter once", 1500);
 }
 
 void actionClosedLoopSetupStatus() {
     SpeedFeedbackSetupStatus setup = speedFeedback.getSetupStatus();
     char msg[32];
     if (!setup.active) {
-        snprintf(msg, sizeof(msg), "Setup Idle");
+        snprintf(msg, sizeof(msg), "Setup idle");
     } else if (setup.suggestedCountsPerRev > 0) {
         snprintf(msg, sizeof(msg), "CPR %u %s", setup.suggestedCountsPerRev,
             setup.correctedDirection == SPEED_FEEDBACK_DIR_REVERSE ? "REV" : "FWD");
@@ -774,7 +774,7 @@ void actionClosedLoopSetupApply() {
     const uint16_t suggestedCountsPerRev = setup.suggestedCountsPerRev;
     const bool suggestedReverseDirection = setup.suggestedReverseDirection;
     if (!setupActive || suggestedCountsPerRev == 0) {
-        ui.showMessage("No Setup Data", 1500);
+        ui.showMessage("No setup data", 1500);
         return;
     }
 
@@ -784,12 +784,12 @@ void actionClosedLoopSetupApply() {
     }
     speedFeedback.cancelSetupCapture();
     actionApplyClosedLoopSettings();
-    ui.showMessage("Setup Applied", 1500);
+    ui.showMessage("Setup applied", 1500);
 }
 
 void actionClosedLoopSetupStop() {
     speedFeedback.cancelSetupCapture();
-    ui.showMessage("Setup Stopped", 1200);
+    ui.showMessage("Setup stopped", 1200);
 }
 
 void actionClosedLoopTuneStart() {
@@ -817,7 +817,7 @@ void actionClosedLoopTuneApply() {
 
 void actionClosedLoopTuneStop() {
     motor.cancelClosedLoopTuning();
-    ui.showMessage("Tune Stopped", 1200);
+    ui.showMessage("Tuning stopped", 1200);
 }
 
 void actionClosedLoopBasePreview() {
@@ -841,25 +841,25 @@ void actionClosedLoopBaseSave() {
         ui.showError(msg, 2500);
         return;
     }
-    if (settings.save(false, true)) ui.showMessage("Base Frequency Saved", 2000);
-    else ui.showError(safeModeActive ? "Safe Mode Read Only" : "Save Failed", 2000);
+    if (settings.save(false, true)) ui.showMessage("Base frequency saved", 2000);
+    else ui.showError(safeModeActive ? "Safe Mode: read-only" : "Save failed", 2000);
 }
 
 void actionEnterClosedLoop() {
     // Closed-loop pages are rebuilt because the currently edited speed selects which per-speed tuning block is shown.
-    rebuildMenuPage(pageClosedLoop, "Closed Loop");
-    rebuildMenuPage(pageClosedLoopControl, "CL Control");
-    rebuildMenuPage(pageClosedLoopSensor, "CL Sensor");
-    rebuildMenuPage(pageClosedLoopEngage, "CL Engage");
-    rebuildMenuPage(pageClosedLoopTuning, "CL Tuning");
+    rebuildMenuPage(pageClosedLoop, "Closed loop");
+    rebuildMenuPage(pageClosedLoopControl, "CL control");
+    rebuildMenuPage(pageClosedLoopSensor, "CL sensor");
+    rebuildMenuPage(pageClosedLoopEngage, "CL engage");
+    rebuildMenuPage(pageClosedLoopTuning, "CL tuning");
     rebuildMenuPage(pageClosedLoopPid, "CL PID");
-    rebuildMenuPage(pageClosedLoopRamp, "CL Ramp");
-    rebuildMenuPage(pageClosedLoopPitch, "CL Pitch");
-    rebuildMenuPage(pageClosedLoopSafety, "CL Safety");
-    rebuildMenuPage(pageClosedLoopTools, "CL Tools");
-    rebuildMenuPage(pageClosedLoopActions, "CL Actions");
-    rebuildMenuPage(pageClosedLoopSetup, "CL Setup");
-    rebuildMenuPage(pageClosedLoopTune, "CL Tune");
+    rebuildMenuPage(pageClosedLoopRamp, "CL ramp");
+    rebuildMenuPage(pageClosedLoopPitch, "CL pitch");
+    rebuildMenuPage(pageClosedLoopSafety, "CL safety");
+    rebuildMenuPage(pageClosedLoopTools, "CL tools");
+    rebuildMenuPage(pageClosedLoopActions, "CL actions");
+    rebuildMenuPage(pageClosedLoopSetup, "CL setup");
+    rebuildMenuPage(pageClosedLoopTune, "CL tune");
 
     uint8_t speedIndex = menuShadowSpeedIndex >= 0 && menuShadowSpeedIndex <= 2 ?
         (uint8_t)menuShadowSpeedIndex : (uint8_t)SPEED_33;
@@ -899,7 +899,7 @@ void actionEnterClosedLoop() {
     MenuItem* counts = new MenuUInt16("Counts/Rev", &settings.get().closedLoopCountsPerRev, 1, 1, 20000);
     addClosedLoopItem(pageClosedLoopSensor, counts);
 
-    MenuItem* edge = new MenuByte("Pulse Edge", &settings.get().closedLoopPulseEdge,
+    MenuItem* edge = new MenuByte("Pulse edge", &settings.get().closedLoopPulseEdge,
         CLOSED_LOOP_EDGE_RISING, CLOSED_LOOP_EDGE_CHANGE, closedLoopEdgeLabels, 3);
     edge->setVisibleWhen([](){
         return settings.get().closedLoopEnabled &&
@@ -907,7 +907,7 @@ void actionEnterClosedLoop() {
     });
     pageClosedLoopSensor->addItem(edge);
 
-    MenuItem* quadMode = new MenuByte("Quad Decode", &settings.get().closedLoopQuadratureMode,
+    MenuItem* quadMode = new MenuByte("Quad decode", &settings.get().closedLoopQuadratureMode,
         CLOSED_LOOP_QUAD_X1, CLOSED_LOOP_QUAD_X4, closedLoopQuadLabels, 3);
     quadMode->setVisibleWhen([](){
         return settings.get().closedLoopEnabled &&
@@ -915,14 +915,14 @@ void actionEnterClosedLoop() {
     });
     pageClosedLoopSensor->addItem(quadMode);
 
-    MenuItem* reverse = new MenuBool("Reverse Dir", &settings.get().closedLoopReverseDirection);
+    MenuItem* reverse = new MenuBool("Reverse dir", &settings.get().closedLoopReverseDirection);
     reverse->setVisibleWhen([](){
         return settings.get().closedLoopEnabled &&
                settings.get().closedLoopSensorMode == CLOSED_LOOP_SENSOR_QUADRATURE;
     });
     pageClosedLoopSensor->addItem(reverse);
 
-    MenuItem* dirFault = new MenuByte("Dir Fault", &settings.get().closedLoopDirectionFaultAction,
+    MenuItem* dirFault = new MenuByte("Dir fault", &settings.get().closedLoopDirectionFaultAction,
         CLOSED_LOOP_FAULT_IGNORE, CLOSED_LOOP_FAULT_STOP, closedLoopFaultLabels, 3);
     dirFault->setVisibleWhen([](){
         return settings.get().closedLoopEnabled &&
@@ -939,13 +939,13 @@ void actionEnterClosedLoop() {
     MenuItem* engage = new MenuUInt16("Engage ms", &settings.get().closedLoopEngageDelayMs, 100, 0, 30000);
     addClosedLoopItem(pageClosedLoopEngage, engage);
 
-    MenuItem* requireSignal = new MenuBool("Req Signal", &settings.get().closedLoopRequireSignalBeforeEngage);
+    MenuItem* requireSignal = new MenuBool("Req signal", &settings.get().closedLoopRequireSignalBeforeEngage);
     addClosedLoopItem(pageClosedLoopEngage, requireSignal);
 
-    MenuItem* requireNear = new MenuBool("Req Near", &settings.get().closedLoopRequireNearTargetBeforeEngage);
+    MenuItem* requireNear = new MenuBool("Req near", &settings.get().closedLoopRequireNearTargetBeforeEngage);
     addClosedLoopItem(pageClosedLoopEngage, requireNear);
 
-    MenuItem* engageTol = new MenuFloat("Eng Tol", &settings.get().closedLoopEngageToleranceRpm, 0.01, 0.01, 20.0);
+    MenuItem* engageTol = new MenuFloat("Eng tol", &settings.get().closedLoopEngageToleranceRpm, 0.01, 0.01, 20.0);
     engageTol->setVisibleWhen([](){
         return settings.get().closedLoopEnabled &&
                settings.get().closedLoopRequireNearTargetBeforeEngage;
@@ -961,7 +961,7 @@ void actionEnterClosedLoop() {
     MenuItem* deadband = new MenuFloat("Dead RPM", &tuning.deadbandRpm, 0.01, 0.0, 5.0);
     addClosedLoopItem(pageClosedLoopPid, deadband);
 
-    MenuItem* lockTol = new MenuFloat("Lock Tol", &tuning.lockToleranceRpm, 0.01, 0.01, 5.0);
+    MenuItem* lockTol = new MenuFloat("Lock tol", &tuning.lockToleranceRpm, 0.01, 0.01, 5.0);
     addClosedLoopItem(pageClosedLoopPid, lockTol);
 
     MenuItem* lockMs = new MenuUInt16("Lock ms", &tuning.lockTimeMs, 100, 0, 30000);
@@ -1000,21 +1000,21 @@ void actionEnterClosedLoop() {
     });
     pageClosedLoopRamp->addItem(rampKp);
 
-    MenuItem* rampLimit = new MenuFloat("Ramp Lim", &tuning.rampCorrectionLimitHz, 0.1, 0.0, 20.0);
+    MenuItem* rampLimit = new MenuFloat("Ramp lim", &tuning.rampCorrectionLimitHz, 0.1, 0.0, 20.0);
     rampLimit->setVisibleWhen([](){
         return settings.get().closedLoopEnabled &&
                settings.get().closedLoopRampMode == CLOSED_LOOP_RAMP_TRACK;
     });
     pageClosedLoopRamp->addItem(rampLimit);
 
-    MenuItem* pitchMode = new MenuByte("Pitch Mode", &settings.get().closedLoopPitchTargetMode,
+    MenuItem* pitchMode = new MenuByte("Pitch mode", &settings.get().closedLoopPitchTargetMode,
         CLOSED_LOOP_PITCH_TARGET_FIXED, CLOSED_LOOP_PITCH_TARGET_FOLLOW, closedLoopPitchTargetLabels, 2);
     addClosedLoopItem(pageClosedLoopPitch, pitchMode);
 
-    MenuItem* pitchSlew = new MenuFloat("Pitch Slew", &settings.get().closedLoopPitchSlewRpmPerSec, 0.1, 0.0, 200.0);
+    MenuItem* pitchSlew = new MenuFloat("Pitch slew", &settings.get().closedLoopPitchSlewRpmPerSec, 0.1, 0.0, 200.0);
     addClosedLoopItem(pageClosedLoopPitch, pitchSlew);
 
-    MenuItem* pitchReset = new MenuFloat("Pitch Reset", &settings.get().closedLoopPitchResetThresholdRpm, 0.1, 0.0, 20.0);
+    MenuItem* pitchReset = new MenuFloat("Pitch reset", &settings.get().closedLoopPitchResetThresholdRpm, 0.1, 0.0, 20.0);
     addClosedLoopItem(pageClosedLoopPitch, pitchReset);
 
     MenuItem* satMs = new MenuUInt16("Sat ms", &settings.get().closedLoopSaturationTimeMs, 100, 0, 60000);
@@ -1063,23 +1063,23 @@ void actionEnterClosedLoop() {
     pageClosedLoopActions->addItem(new MenuAction("Apply", actionApplyClosedLoopSettings));
     pageClosedLoopActions->addItem(new MenuAction("Reset PID", [](){
         motor.resetClosedLoop();
-        ui.showMessage("PID Reset", 1000);
+        ui.showMessage("PID reset", 1000);
     }));
-    pageClosedLoopActions->addItem(new MenuAction("Sensor Test", actionClosedLoopStatus));
-    pageClosedLoopActions->addItem(new MenuAction("Base Preview", actionClosedLoopBasePreview));
-    pageClosedLoopActions->addItem(new MenuAction("Base Apply", actionClosedLoopBaseApply));
-    pageClosedLoopActions->addItem(new MenuAction("Base Save", actionClosedLoopBaseSave));
+    pageClosedLoopActions->addItem(new MenuAction("Sensor test", actionClosedLoopStatus));
+    pageClosedLoopActions->addItem(new MenuAction("Base preview", actionClosedLoopBasePreview));
+    pageClosedLoopActions->addItem(new MenuAction("Base apply", actionClosedLoopBaseApply));
+    pageClosedLoopActions->addItem(new MenuAction("Base save", actionClosedLoopBaseSave));
 
-    pageClosedLoopSetup->addItem(new MenuAction("Setup Start", actionClosedLoopSetupStart));
-    pageClosedLoopSetup->addItem(new MenuAction("Setup Stat", actionClosedLoopSetupStatus));
-    pageClosedLoopSetup->addItem(new MenuAction("Setup Apply", actionClosedLoopSetupApply));
-    pageClosedLoopSetup->addItem(new MenuAction("Setup Stop", actionClosedLoopSetupStop));
+    pageClosedLoopSetup->addItem(new MenuAction("Setup start", actionClosedLoopSetupStart));
+    pageClosedLoopSetup->addItem(new MenuAction("Setup status", actionClosedLoopSetupStatus));
+    pageClosedLoopSetup->addItem(new MenuAction("Setup apply", actionClosedLoopSetupApply));
+    pageClosedLoopSetup->addItem(new MenuAction("Setup stop", actionClosedLoopSetupStop));
 
-    pageClosedLoopTune->addItem(new MenuAction("Tune Start", actionClosedLoopTuneStart));
-    pageClosedLoopTune->addItem(new MenuAction("Tune Next", actionClosedLoopTuneNext));
-    pageClosedLoopTune->addItem(new MenuAction("Tune Stat", actionClosedLoopTuneStatus));
-    pageClosedLoopTune->addItem(new MenuAction("Tune Apply", actionClosedLoopTuneApply));
-    pageClosedLoopTune->addItem(new MenuAction("Tune Stop", actionClosedLoopTuneStop));
+    pageClosedLoopTune->addItem(new MenuAction("Tune start", actionClosedLoopTuneStart));
+    pageClosedLoopTune->addItem(new MenuAction("Tune next", actionClosedLoopTuneNext));
+    pageClosedLoopTune->addItem(new MenuAction("Tune status", actionClosedLoopTuneStatus));
+    pageClosedLoopTune->addItem(new MenuAction("Tune apply", actionClosedLoopTuneApply));
+    pageClosedLoopTune->addItem(new MenuAction("Tune stop", actionClosedLoopTuneStop));
 
     addBackItem(pageClosedLoopControl);
     addBackItem(pageClosedLoopSensor);
@@ -1102,15 +1102,15 @@ void buildMenuSystem() {
     // Static pages are allocated once. Dynamic pages are built when entered.
 
     // --- Speed Tuning Page (Per-Speed) ---
-    pageSpeedTuning = new MenuPage("Speed Tuning");
+    pageSpeedTuning = new MenuPage("Speed tuning");
     pageSpeedTuning->addItem(new MenuFloat("Frequency", &menuShadowSettings.frequency, 0.1, MIN_OUTPUT_FREQUENCY_HZ, MAX_OUTPUT_FREQUENCY_HZ));
-    pageSpeedTuning->addItem(new MenuFloat("Min Freq", &menuShadowSettings.minFrequency, 0.1, MIN_OUTPUT_FREQUENCY_HZ, MAX_OUTPUT_FREQUENCY_HZ));
-    pageSpeedTuning->addItem(new MenuFloat("Max Freq", &menuShadowSettings.maxFrequency, 0.1, MIN_OUTPUT_FREQUENCY_HZ, MAX_OUTPUT_FREQUENCY_HZ));
-    pageSpeedTuning->addItem(new MenuByte("Filt Type", &menuShadowSettings.filterType, 0, 2, filterLabels, 3));
-    MenuItem* iirAlpha = new MenuFloat("IIR Alpha", &menuShadowSettings.iirAlpha, 0.01, 0.01, 0.99);
+    pageSpeedTuning->addItem(new MenuFloat("Min freq", &menuShadowSettings.minFrequency, 0.1, MIN_OUTPUT_FREQUENCY_HZ, MAX_OUTPUT_FREQUENCY_HZ));
+    pageSpeedTuning->addItem(new MenuFloat("Max freq", &menuShadowSettings.maxFrequency, 0.1, MIN_OUTPUT_FREQUENCY_HZ, MAX_OUTPUT_FREQUENCY_HZ));
+    pageSpeedTuning->addItem(new MenuByte("Filt type", &menuShadowSettings.filterType, 0, 2, filterLabels, 3));
+    MenuItem* iirAlpha = new MenuFloat("IIR alpha", &menuShadowSettings.iirAlpha, 0.01, 0.01, 0.99);
     iirAlpha->setVisibleWhen([](){ return menuShadowSettings.filterType == FILTER_IIR; });
     pageSpeedTuning->addItem(iirAlpha);
-    MenuItem* firProfile = new MenuByte("FIR Prof", &menuShadowSettings.firProfile, 0, 2, firLabels, 3);
+    MenuItem* firProfile = new MenuByte("FIR prof", &menuShadowSettings.firProfile, 0, 2, firLabels, 3);
     firProfile->setVisibleWhen([](){ return menuShadowSettings.filterType == FILTER_FIR; });
     pageSpeedTuning->addItem(firProfile);
     pageSpeedTuning->addItem(new MenuAction("Back", [](){ ui.back(); }));
@@ -1118,27 +1118,27 @@ void buildMenuSystem() {
     /* Output configuration separates electrical layout, per-speed tuning,
      * transition behaviour, and live diagnostics into short local-display pages. */
     pagePhase = new MenuPage("Output");
-    pageOutputLayout = new MenuPage("Motor Layout");
-    pageOutputPhase = new MenuPage("Phase Trim");
-    pageOutputGain = new MenuPage("Gain Trim");
-    pageOutputTuning = new MenuPage("Output Tuning");
+    pageOutputLayout = new MenuPage("Motor layout");
+    pageOutputPhase = new MenuPage("Phase trim");
+    pageOutputGain = new MenuPage("Gain trim");
+    pageOutputTuning = new MenuPage("Output tuning");
 
-    addNavItem(pagePhase, "Motor Layout", pageOutputLayout);
-    addNavItem(pagePhase, "Phase Trim", pageOutputPhase);
-    addNavItem(pagePhase, "Gain Trim", pageOutputGain);
+    addNavItem(pagePhase, "Motor layout", pageOutputLayout);
+    addNavItem(pagePhase, "Phase trim", pageOutputPhase);
+    addNavItem(pagePhase, "Gain trim", pageOutputGain);
     addNavItem(pagePhase, "Transitions", pageOutputTuning);
-    pagePhase->addItem(new MenuAction("Sweep Tool", actionEnterSweep));
+    pagePhase->addItem(new MenuAction("Sweep tool", actionEnterSweep));
 #if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_3PWM_BRIDGE
-    pagePhase->addItem(new MenuAction("Driver Status", actionShowPowerStageStatus));
+    pagePhase->addItem(new MenuAction("Driver status", actionShowPowerStageStatus));
 #else
-    pagePhase->addItem(new MenuAction("Output Status", actionShowPowerStageStatus));
+    pagePhase->addItem(new MenuAction("Output status", actionShowPowerStageStatus));
 #endif
     addBackItem(pagePhase);
 
     pageOutputLayout->addItem(new MenuByte("Topology", &settings.get().motorTopology,
         MOTOR_TOPOLOGY_CUSTOM, MOTOR_TOPOLOGY_THREE_PHASE, motorTopologyLabels, 3));
     pageOutputLayout->addItem(new MenuByte("Phases", &settings.get().phaseMode, 1, MAX_PHASE_MODE, phaseModeLabels, MAX_PHASE_MODE + 1));
-    pageOutputLayout->addItem(new MenuAction("Reset Tune", actionResetOutputTune));
+    pageOutputLayout->addItem(new MenuAction("Reset tune", actionResetOutputTune));
     addBackItem(pageOutputLayout);
 
     pageOutputPhase->addItem(new MenuFloat("Phase A", &menuShadowSettings.phaseOffset[0], 0.1, -360.0, 360.0));
@@ -1165,10 +1165,10 @@ void buildMenuSystem() {
     pageOutputGain->addItem(gainD);
     addBackItem(pageOutputGain);
 
-    pageOutputTuning->addItem(new MenuFloat("Phase Slew", &settings.get().phaseSlewDegreesPerSecond, 10.0, 0.0, 3600.0));
-    pageOutputTuning->addItem(new MenuFloat("Gain Slew", &settings.get().gainSlewPercentPerSecond, 5.0, 0.0, 1000.0));
+    pageOutputTuning->addItem(new MenuFloat("Phase slew", &settings.get().phaseSlewDegreesPerSecond, 10.0, 0.0, 3600.0));
+    pageOutputTuning->addItem(new MenuFloat("Gain slew", &settings.get().gainSlewPercentPerSecond, 5.0, 0.0, 1000.0));
 #if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_3PWM_BRIDGE
-    pageOutputTuning->addItem(new MenuBool("Regen Safe", &settings.get().activeBrakingAllowed));
+    pageOutputTuning->addItem(new MenuBool("Regen safe", &settings.get().activeBrakingAllowed));
 #endif
     addBackItem(pageOutputTuning);
 
@@ -1177,11 +1177,11 @@ void buildMenuSystem() {
      * Startup/amplitude per-speed fields use the shadow copy; global ramp/brake
      * fields update settings directly.
      */
-    pageMotor = new MenuPage("Motor Control");
-    pageMotorStartup = new MenuPage("Motor Start");
-    pageMotorAmplitude = new MenuPage("Motor Amp");
-    pageMotorRamping = new MenuPage("Motor Ramp");
-    pageMotorBraking = new MenuPage("Motor Brake");
+    pageMotor = new MenuPage("Motor control");
+    pageMotorStartup = new MenuPage("Motor start");
+    pageMotorAmplitude = new MenuPage("Motor amp");
+    pageMotorRamping = new MenuPage("Motor ramp");
+    pageMotorBraking = new MenuPage("Motor brake");
 
     addNavItem(pageMotor, "Startup", pageMotorStartup);
     addNavItem(pageMotor, "Amplitude", pageMotorAmplitude);
@@ -1189,75 +1189,75 @@ void buildMenuSystem() {
     addNavItem(pageMotor, "Braking", pageMotorBraking);
     addBackItem(pageMotor);
 
-    pageMotorStartup->addItem(new MenuFloat("Soft Start", &menuShadowSettings.softStartDuration, 0.1, 0.0, 10.0));
-    pageMotorStartup->addItem(new MenuByte("Kick Mult", &menuShadowSettings.startupKick, 1, 4));
-    MenuItem* kickDuration = new MenuByte("Kick Dur", &menuShadowSettings.startupKickDuration, 0, 15);
+    pageMotorStartup->addItem(new MenuFloat("Soft start", &menuShadowSettings.softStartDuration, 0.1, 0.0, 10.0));
+    pageMotorStartup->addItem(new MenuByte("Kick mult", &menuShadowSettings.startupKick, 1, 4));
+    MenuItem* kickDuration = new MenuByte("Kick dur", &menuShadowSettings.startupKickDuration, 0, 15);
     kickDuration->setVisibleWhen([](){ return menuShadowSettings.startupKick > 1; });
     pageMotorStartup->addItem(kickDuration);
-    MenuItem* kickRamp = new MenuFloat("Kick Ramp", &menuShadowSettings.startupKickRampDuration, 0.1, 0.0, 15.0);
+    MenuItem* kickRamp = new MenuFloat("Kick ramp", &menuShadowSettings.startupKickRampDuration, 0.1, 0.0, 15.0);
     kickRamp->setVisibleWhen([](){ return menuShadowSettings.startupKick > 1; });
     pageMotorStartup->addItem(kickRamp);
     addBackItem(pageMotorStartup);
 
     pageMotorAmplitude->addItem(new MenuByte("Red. Amp %", &menuShadowSettings.reducedAmplitude, 10, 100));
-    pageMotorAmplitude->addItem(new MenuByte("Amp Delay", &menuShadowSettings.amplitudeDelay, 0, 60));
-    pageMotorAmplitude->addItem(new MenuByte("V/f Blend%", &settings.get().vfBlend, 0, 100));
-    MenuItem* vfLowHz = new MenuFloat("V/f LowHz", &settings.get().vfLowFreq, 1.0, 0.0, 50.0);
+    pageMotorAmplitude->addItem(new MenuByte("Amp delay", &menuShadowSettings.amplitudeDelay, 0, 60));
+    pageMotorAmplitude->addItem(new MenuByte("V/f blend%", &settings.get().vfBlend, 0, 100));
+    MenuItem* vfLowHz = new MenuFloat("V/f low Hz", &settings.get().vfLowFreq, 1.0, 0.0, 50.0);
     vfLowHz->setVisibleWhen([](){ return settings.get().vfBlend > 0; });
     pageMotorAmplitude->addItem(vfLowHz);
-    MenuItem* vfLowLevel = new MenuByte("V/f Low%", &settings.get().vfLowLevel, 0, 100);
+    MenuItem* vfLowLevel = new MenuByte("V/f low%", &settings.get().vfLowLevel, 0, 100);
     vfLowLevel->setVisibleWhen([](){ return settings.get().vfBlend > 0; });
     pageMotorAmplitude->addItem(vfLowLevel);
-    MenuItem* vfMidHz = new MenuFloat("V/f MidHz", &settings.get().vfMidFreq, 1.0, 0.0, 100.0);
+    MenuItem* vfMidHz = new MenuFloat("V/f mid Hz", &settings.get().vfMidFreq, 1.0, 0.0, 100.0);
     vfMidHz->setVisibleWhen([](){ return settings.get().vfBlend > 0; });
     pageMotorAmplitude->addItem(vfMidHz);
-    MenuItem* vfMidLevel = new MenuByte("V/f Mid%", &settings.get().vfMidLevel, 0, 100);
+    MenuItem* vfMidLevel = new MenuByte("V/f mid%", &settings.get().vfMidLevel, 0, 100);
     vfMidLevel->setVisibleWhen([](){ return settings.get().vfBlend > 0; });
     pageMotorAmplitude->addItem(vfMidLevel);
-    MenuItem* vfBaseHz = new MenuFloat("V/f BaseHz", &settings.get().vfBaseFreq, 1.0, MIN_OUTPUT_FREQUENCY_HZ, MAX_OUTPUT_FREQUENCY_HZ);
+    MenuItem* vfBaseHz = new MenuFloat("V/f base Hz", &settings.get().vfBaseFreq, 1.0, MIN_OUTPUT_FREQUENCY_HZ, MAX_OUTPUT_FREQUENCY_HZ);
     vfBaseHz->setVisibleWhen([](){ return settings.get().vfBlend > 0; });
     pageMotorAmplitude->addItem(vfBaseHz);
-    pageMotorAmplitude->addItem(new MenuByte("Max Amp %", &settings.get().maxAmplitude, 0, 100));
+    pageMotorAmplitude->addItem(new MenuByte("Max amp %", &settings.get().maxAmplitude, 0, 100));
     addBackItem(pageMotorAmplitude);
 
-    pageMotorRamping->addItem(new MenuByte("Ramp Type", &settings.get().rampType, 0, 1, rampTypeLabels, 2));
-    MenuItem* softStartCurve = new MenuByte("SS Curve", &settings.get().softStartCurve, 0, 2, softStartCurveLabels, 3);
+    pageMotorRamping->addItem(new MenuByte("Ramp type", &settings.get().rampType, 0, 1, rampTypeLabels, 2));
+    MenuItem* softStartCurve = new MenuByte("SS curve", &settings.get().softStartCurve, 0, 2, softStartCurveLabels, 3);
     softStartCurve->setVisibleWhen([](){ return settings.get().rampType == RAMP_LINEAR; });
     pageMotorRamping->addItem(softStartCurve);
-    pageMotorRamping->addItem(new MenuBool("Smooth Sw", &settings.get().smoothSwitching));
-    MenuItem* switchRamp = new MenuByte("Sw Ramp", &settings.get().switchRampDuration, 1, 5);
+    pageMotorRamping->addItem(new MenuBool("Smooth sw", &settings.get().smoothSwitching));
+    MenuItem* switchRamp = new MenuByte("Sw ramp", &settings.get().switchRampDuration, 1, 5);
     switchRamp->setVisibleWhen([](){ return settings.get().smoothSwitching; });
     pageMotorRamping->addItem(switchRamp);
-    pageMotorRamping->addItem(new MenuBool("Auto Start", &settings.get().autoStart));
+    pageMotorRamping->addItem(new MenuBool("Auto start", &settings.get().autoStart));
     addBackItem(pageMotorRamping);
 
-    pageMotorBraking->addItem(new MenuByte("Brake Mode", &settings.get().brakeMode, 0, 3, brakeModeLabels, 4));
-    MenuItem* brakeDuration = new MenuFloat("Brake Dur", &settings.get().brakeDuration, 0.1, 0.0, 10.0);
+    pageMotorBraking->addItem(new MenuByte("Brake mode", &settings.get().brakeMode, 0, 3, brakeModeLabels, 4));
+    MenuItem* brakeDuration = new MenuFloat("Brake dur", &settings.get().brakeDuration, 0.1, 0.0, 10.0);
     brakeDuration->setVisibleWhen([](){ return settings.get().brakeMode != BRAKE_OFF; });
     pageMotorBraking->addItem(brakeDuration);
-    MenuItem* brakePulse = new MenuFloat("Brk Pulse", &settings.get().brakePulseGap, 0.1, 0.1, 2.0);
+    MenuItem* brakePulse = new MenuFloat("Brk pulse", &settings.get().brakePulseGap, 0.1, 0.1, 2.0);
     brakePulse->setVisibleWhen([](){ return settings.get().brakeMode == BRAKE_PULSE; });
     pageMotorBraking->addItem(brakePulse);
-    MenuItem* brakeStart = new MenuFloat("Brk StartF", &settings.get().brakeStartFreq, 1.0, 10.0, 200.0);
+    MenuItem* brakeStart = new MenuFloat("Brk startF", &settings.get().brakeStartFreq, 1.0, 10.0, 200.0);
     brakeStart->setVisibleWhen([](){ return settings.get().brakeMode == BRAKE_RAMP; });
     pageMotorBraking->addItem(brakeStart);
-    MenuItem* brakeStop = new MenuFloat("Brk StopF", &settings.get().brakeStopFreq, 1.0, 0.0, 50.0);
+    MenuItem* brakeStop = new MenuFloat("Brk stopF", &settings.get().brakeStopFreq, 1.0, 0.0, 50.0);
     brakeStop->setVisibleWhen([](){ return settings.get().brakeMode == BRAKE_RAMP; });
     pageMotorBraking->addItem(brakeStop);
-    MenuItem* brakeCutoff = new MenuFloat("Brk Cutoff", &settings.get().softStopCutoff, 1.0, 0.0, 50.0);
+    MenuItem* brakeCutoff = new MenuFloat("Brk cutoff", &settings.get().softStopCutoff, 1.0, 0.0, 50.0);
     brakeCutoff->setVisibleWhen([](){ return settings.get().brakeMode == BRAKE_SOFT_STOP; });
     pageMotorBraking->addItem(brakeCutoff);
-    pageMotorBraking->addItem(new MenuAction("Brake Tune", actionEnterBrakeTune));
+    pageMotorBraking->addItem(new MenuAction("Brake tune", actionEnterBrakeTune));
     addBackItem(pageMotorBraking);
 
     /*
      * --- Power Page (Global) ---
      * Relay items are only added for hardware compiled into this build.
      */
-    pagePower = new MenuPage("Power Control");
+    pagePower = new MenuPage("Power control");
 
 #if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_3PWM_BRIDGE
-    pagePower->addItem(new MenuInfo("Output: 3PWM Bridge"));
+    pagePower->addItem(new MenuInfo("Output: 3PWM bridge"));
 #else
     pagePower->addItem(new MenuInfo("Output: Linear"));
 #endif
@@ -1274,30 +1274,30 @@ void buildMenuSystem() {
 #endif
 
     if (ENABLE_STANDBY) {
-        pagePower->addItem(new MenuByte("Auto Stby", &settings.get().autoStandbyDelay, 0, 60));
-        pagePower->addItem(new MenuBool("Auto Boot", &settings.get().autoBoot));
+        pagePower->addItem(new MenuByte("Auto stby", &settings.get().autoStandbyDelay, 0, 60));
+        pagePower->addItem(new MenuBool("Auto boot", &settings.get().autoBoot));
     }
 
     if (OUTPUT_STAGE_TYPE == OUTPUT_STAGE_LINEAR_PWM && (ENABLE_STANDBY || ENABLE_MUTE_RELAYS)) {
-        pagePower->addItem(new MenuAction("Relay Test", actionEnterRelayTest));
+        pagePower->addItem(new MenuAction("Relay test", actionEnterRelayTest));
     }
     pagePower->addItem(new MenuAction("Back", [](){ ui.back(); }));
 
     // --- Display Page (Global) ---
     pageDisplay = new MenuPage("Display");
     pageDisplay->addItem(new MenuByte("Brightness", &settings.get().displayBrightness, 0, 255));
-    pageDisplay->addItem(new MenuByte("Sleep Dly", &settings.get().displaySleepDelay, 0, 6, sleepDelayLabels, 7));
-    pageDisplay->addItem(new MenuBool("Scrn Saver", &settings.get().screensaverEnabled));
-    MenuItem* saverMode = new MenuByte("Saver Mode", &settings.get().screensaverMode, 0, 2, saverModeLabels, 3);
+    pageDisplay->addItem(new MenuByte("Sleep dly", &settings.get().displaySleepDelay, 0, 6, sleepDelayLabels, 7));
+    pageDisplay->addItem(new MenuBool("Scrn saver", &settings.get().screensaverEnabled));
+    MenuItem* saverMode = new MenuByte("Saver mode", &settings.get().screensaverMode, 0, 2, saverModeLabels, 3);
     saverMode->setVisibleWhen([](){ return settings.get().screensaverEnabled; });
     pageDisplay->addItem(saverMode);
-    pageDisplay->addItem(new MenuByte("Auto Dim", &settings.get().autoDimDelay, 0, 60));
-    pageDisplay->addItem(new MenuBool("Show Runtime", &settings.get().showRuntime));
+    pageDisplay->addItem(new MenuByte("Auto dim", &settings.get().autoDimDelay, 0, 60));
+    pageDisplay->addItem(new MenuBool("Show runtime", &settings.get().showRuntime));
     pageDisplay->addItem(new MenuBool("Show CPU", &settings.get().showCpuDashboard));
-    pageDisplay->addItem(new MenuBool("Show Memory", &settings.get().showMemoryDashboard));
-    pageDisplay->addItem(new MenuBool("Show Flash", &settings.get().showFlashDashboard));
-    pageDisplay->addItem(new MenuBool("Err Display", &settings.get().errorDisplayEnabled));
-    MenuItem* errorDuration = new MenuByte("Err Dur", &settings.get().errorDisplayDuration, 1, 60);
+    pageDisplay->addItem(new MenuBool("Show memory", &settings.get().showMemoryDashboard));
+    pageDisplay->addItem(new MenuBool("Show flash", &settings.get().showFlashDashboard));
+    pageDisplay->addItem(new MenuBool("Err display", &settings.get().errorDisplayEnabled));
+    MenuItem* errorDuration = new MenuByte("Err dur", &settings.get().errorDisplayDuration, 1, 60);
     errorDuration->setVisibleWhen([](){ return settings.get().errorDisplayEnabled; });
     pageDisplay->addItem(errorDuration);
     pageDisplay->addItem(new MenuAction("Back", [](){ ui.back(); }));
@@ -1305,29 +1305,29 @@ void buildMenuSystem() {
     // --- System Page (Global) ---
     pageSystem = new MenuPage("System");
     pageSystem->addItem(new MenuInfo("Ver: " FIRMWARE_VERSION));
-    pageSystem->addItem(new MenuBool("Rev Encoder", &settings.get().reverseEncoder));
-    pageSystem->addItem(new MenuFloat("Pitch Step", &settings.get().pitchStepSize, 0.01, 0.01, 1.0));
-    pageSystem->addItem(new MenuBool("Pitch Reset", &settings.get().pitchResetOnStop));
+    pageSystem->addItem(new MenuBool("Rev encoder", &settings.get().reverseEncoder));
+    pageSystem->addItem(new MenuFloat("Pitch step", &settings.get().pitchStepSize, 0.01, 0.01, 1.0));
+    pageSystem->addItem(new MenuBool("Pitch reset", &settings.get().pitchResetOnStop));
     pageSystem->addItem(new MenuBool("Enable 78", &settings.get().enable78rpm));
 #if AMP_MONITOR_ENABLE
-    pageSystem->addItem(new MenuFloat("Amp Warn C", &settings.get().ampTempWarnC, 1.0, AMP_TEMP_MIN_C, AMP_TEMP_MAX_C));
-    pageSystem->addItem(new MenuFloat("Amp Shut C", &settings.get().ampTempShutdownC, 1.0, AMP_TEMP_MIN_C, AMP_TEMP_MAX_C));
+    pageSystem->addItem(new MenuFloat("Amp warn C", &settings.get().ampTempWarnC, 1.0, AMP_TEMP_MIN_C, AMP_TEMP_MAX_C));
+    pageSystem->addItem(new MenuFloat("Amp shut C", &settings.get().ampTempShutdownC, 1.0, AMP_TEMP_MIN_C, AMP_TEMP_MAX_C));
 #endif
-    pageSystem->addItem(new MenuAction("UI Lock", actionEnterSecurity));
-    pageSystem->addItem(new MenuAction("Error Log", actionEnterErrorLog));
-    pageSystem->addItem(new MenuAction("Reset Runtime", [](){
-        ui.showConfirm("Reset Runtime?", [](){
+    pageSystem->addItem(new MenuAction("UI lock", actionEnterSecurity));
+    pageSystem->addItem(new MenuAction("Error log", actionEnterErrorLog));
+    pageSystem->addItem(new MenuAction("Reset runtime", [](){
+        ui.showConfirm("Reset runtime?", [](){
             if (settings.resetTotalRuntime()) {
                 settings.resetSessionRuntime();
-                ui.showMessage("Runtime Reset", 2000);
+                ui.showMessage("Runtime reset", 2000);
                 ui.back();
             } else {
-                ui.showError(safeModeActive ? "Safe Mode Read Only" : "Reset Failed", 2000);
+                ui.showError(safeModeActive ? "Safe Mode: read-only" : "Reset failed", 2000);
             }
         });
     }));
-    pageSystem->addItem(new MenuByte("Boot Speed", &settings.get().bootSpeed, 0, 3, bootSpeedLabels, 4));
-    pageSystem->addItem(new MenuAction("Fact Reset", actionFactoryReset));
+    pageSystem->addItem(new MenuByte("Boot speed", &settings.get().bootSpeed, 0, 3, bootSpeedLabels, 4));
+    pageSystem->addItem(new MenuAction("Factory reset", actionFactoryReset));
     pageSystem->addItem(new MenuAction("Back", [](){ ui.back(); }));
 
     // --- Presets Page ---
@@ -1336,7 +1336,7 @@ void buildMenuSystem() {
     pagePresets->addItem(new MenuAction("Back", [](){ ui.back(); }));
 
     // --- Main Menu ---
-    pageMain = new MenuPage("Main Menu");
+    pageMain = new MenuPage("Main menu");
 
     extern bool safeModeActive;
     if (safeModeActive) {
@@ -1349,28 +1349,28 @@ void buildMenuSystem() {
     menuSpeedSelector = new MenuAction(speedLabelBuffer, actionNextSpeed);
     pageMain->addItem(menuSpeedSelector);
 
-    pageMain->addItem(new MenuNav("Speed Tuning", pageSpeedTuning));
+    pageMain->addItem(new MenuNav("Speed tuning", pageSpeedTuning));
     pageMain->addItem(new MenuNav("Output", pagePhase));
     pageMain->addItem(new MenuNav("Motor", pageMotor));
     pageMain->addItem(new MenuNav("Power", pagePower));
     pageMain->addItem(new MenuNav("Display", pageDisplay));
     pageMain->addItem(new MenuNav("System", pageSystem));
 #if CLOSED_LOOP_SPEED_ENABLE
-    pageMain->addItem(new MenuAction("Closed Loop", actionEnterClosedLoop));
+    pageMain->addItem(new MenuAction("Closed loop", actionEnterClosedLoop));
 #endif
     if (networkManager.isAvailable()) {
         pageMain->addItem(new MenuAction("Network", actionEnterNetwork));
     }
     pageMain->addItem(new MenuAction("Presets", actionEnterPresets));
 
-    pageMain->addItem(new MenuAction("Save & Exit", actionSaveExit));
+    pageMain->addItem(new MenuAction("Save & exit", actionSaveExit));
     pageMain->addItem(new MenuAction("Cancel", actionCancelExit));
 
     /*
      * --- Locked UI Entry Page ---
      * This page is shown instead of the main menu when the device lock is active.
      */
-    pageUnlock = new MenuPage("UI Locked");
+    pageUnlock = new MenuPage("UI locked");
     pageUnlock->addItem(new MenuInfo("Enter PIN"));
     pageUnlock->addItem(new MenuText("PIN", unlockPinBuffer, NETWORK_WEB_PIN_MAX));
     pageUnlock->addItem(new MenuAction("Unlock", actionUnlockDevice));

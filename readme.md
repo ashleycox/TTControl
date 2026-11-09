@@ -1,6 +1,6 @@
 # TT Control
 
-TT Control is a configurable turntable motor controller for synchronous AC and BLDC motors. It runs on RP2040 and RP2350 microcontrollers using the Arduino-Pico core. User-interface and motor-control work runs on Core 0, while Core 1 services the timing-critical DMA waveform buffers.
+TT Control is a configurable turntable motor controller for synchronous AC and BLDC motors. It runs on RP2040 and RP2350 microcontrollers using the Arduino-Pico core. The user interface and motor control run on Core 0. Core 1 services the timing-critical DMA waveform buffers.
 
 The default [output backend](docs/output-configuration.md) drives a controller-free DRV8313 or SimpleFOC-style three-PWM bridge. A filtered linear-amplifier output remains available as a compile-time option for existing controllers.
 
@@ -8,7 +8,7 @@ Uploading firmware or changing the output configuration can energise the motor, 
 
 ## Features
 
-The [complete feature reference](docs/features.md) covers operating ranges, feature gates, backend differences, safety handling, and the interfaces which expose each facility.
+The [feature reference](docs/features.md) lists operating ranges, feature gates, backend differences, safety handling, and the interfaces for each feature.
 
 - DMA and hardware-PWM sine generation from 10-1500 Hz.
 - 33⅓, 45, and optional 78 RPM operation.
@@ -34,7 +34,7 @@ The [complete feature reference](docs/features.md) covers operating ranges, feat
 | Alternative output | Up to four channels of filtered PWM for linear amplifiers |
 | Storage | LittleFS; 8MB recommended on the 16MB PicoPlus2 |
 
-The controller is built around the [RP2350](https://datasheets.raspberrypi.com/rp2350/rp2350-datasheet.pdf); RP2040 support is retained as a compatibility target without replacing RP2350 hardware paths. Required libraries and further development resources are linked from [Build and hardware configuration](docs/build-configuration.md#resources).
+The [RP2350](https://datasheets.raspberrypi.com/rp2350/rp2350-datasheet.pdf) is the primary target. RP2040 remains supported as a compatibility target, while RP2350 builds keep their hardware-specific paths. Required libraries and development resources are linked from [Build and hardware configuration](docs/build-configuration.md#resources).
 
 ## Build
 
@@ -57,10 +57,10 @@ Board targets, Wi-Fi builds, pins, feature flags, and optional build checks are 
 
 | Guide | Contents |
 | :--- | :--- |
-| [Features](docs/features.md) | Complete feature catalogue, operating ranges, optional subsystems, safety behaviour, and diagnostics. |
+| [Features](docs/features.md) | Feature catalogue, operating ranges, optional subsystems, safety behaviour, and diagnostics. |
 | [Output configuration](docs/output-configuration.md) | Bridge and linear wiring, enable paths, PWM behaviour, braking safety, phase enables, and commissioning checks. |
 | [Display architecture and hardware](docs/display.md) | Display components, supported controllers, libraries, wiring, standard-Pico pin budget, compile options, scaling and diagnostics. |
-| [User interface](docs/user-interface.md) | Encoder controls, dashboard views, complete menu reference, and bridge/linear menu differences. |
+| [User interface](docs/user-interface.md) | Encoder controls, dashboard views, menu reference, and bridge/linear menu differences. |
 | [Serial interface](docs/serial-interface.md) | Commands, settings keys, diagnostics, and input injection. |
 | [Web interface](docs/web-interface.md) | Network setup, browser pages, access control, backend-aware controls, and status transport. |
 | [Closed-loop control](docs/closed-loop-control.md) | Sensor modes, engagement, tuning, safety actions, calibration, and diagnostics. |
@@ -74,14 +74,14 @@ Board targets, Wi-Fi builds, pins, feature flags, and optional build checks are 
 | Wake, start, or stop | Short press the main encoder |
 | Change speed | Turn the main encoder |
 | Change dashboard view | Press and turn |
-| Open the Main Menu | Double press |
+| Open the Main menu | Double press |
 | Enter standby | Hold on the dashboard |
 | Go back or cancel | Hold in the menu |
 | Save and exit | Very long hold in the menu |
 
-Settings edited in the menu remain in RAM until **Save & Exit** is selected. Holding from the Main Menu cancels the edit session and reloads the saved configuration.
+Settings edited in the menu remain in RAM until **Save & exit** is selected. Holding from the Main menu cancels the edit session and reloads the saved configuration.
 
-The complete control map and menu tree are in [User interface](docs/user-interface.md). The [Serial interface](docs/serial-interface.md) runs at 115200 baud when enabled; enter `help` for commands, `status` for the current operating state and display backend, or `list` for registered settings.
+See [User interface](docs/user-interface.md) for the control map and menu tree. The [Serial interface](docs/serial-interface.md) runs at 115200 baud when enabled; enter `help` for commands, `status` for the current operating state and display backend, or `list` for registered settings.
 
 ## Output selection
 
@@ -101,7 +101,7 @@ Read [Output configuration](docs/output-configuration.md) before connecting a po
 
 ## Settings and recovery
 
-[Settings and presets](docs/settings-and-presets.md) are stored as versioned, CRC-checked LittleFS records. A newly saved configuration is confirmed only after waveform servicing starts successfully on the next boot. If that boot does not complete, the known-good settings file is restored on the following boot.
+Motor settings and presets use versioned, CRC-checked LittleFS records; [Settings and presets](docs/settings-and-presets.md) documents the format. A newly saved configuration is confirmed only after waveform servicing starts successfully on the next boot. If that boot does not complete, the known-good settings file is restored on the following boot.
 
 Hold the primary encoder during power-on to enter Safe Mode. Safe Mode ignores saved configuration, uses conservative RAM defaults, keeps Wi-Fi off, and prevents flash writes for that boot session. Serial diagnostics remain available when `SERIAL_MONITOR_ENABLE` is `1`.
 
@@ -112,7 +112,7 @@ Factory reset requires confirmation and cannot run while the motor is moving.
 - Keep a hardware pull resistor on each bridge enable path so the power stage remains disabled while the Pico is unpowered or in reset.
 - Do not connect TT Control PWM and enable signals in parallel with another microcontroller.
 - Treat 50% bridge PWM as a neutral command, not as a hardware shutdown. The enable path is the interlock.
-- Leave **Regen Safe** off unless the complete DC bus has a verified path for returned braking energy.
+- Leave **Regen safe** off unless the entire DC bus has a verified path for returned braking energy.
 - Begin commissioning with the motor supply disconnected, then use a current-limited isolated supply at reduced voltage.
 - Confirm pin polarity, phase-to-phase voltage, winding current, direction, and fault shutdown before increasing bus voltage or amplitude.
 - Critical faults latch the output interlock until reboot.
@@ -140,4 +140,4 @@ The backend-specific start, stop, fault, and commissioning procedures are in [Ou
 
 ## Licence
 
-No standalone licence file is included. The source-file notices prohibit commercial use or reproduction without written permission and contractual agreement. External libraries remain governed by their own licences. Publication of this repository does not grant rights beyond those notices; contact the author before reuse.
+Commercial use or reproduction is prohibited without written permission and contractual agreement. External libraries remain governed by their own licences. Publication of this repository does not grant rights beyond those notices; contact the author before reuse.

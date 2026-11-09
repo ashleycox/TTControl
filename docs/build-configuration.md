@@ -1,6 +1,6 @@
 # Build and hardware configuration
 
-TT Control targets RP2040 and RP2350 boards using the Earle Philhower Arduino-Pico core. RP2350 is the primary architecture and the Pimoroni PicoPlus2 is the primary board. Raspberry Pi Pico and Pico W remain supported RP2040 compatibility targets; their support does not replace RP2350-specific capabilities or reduce the RP2350 clock and resource configuration.
+TT Control targets RP2040 and RP2350 boards using the Earle Philhower Arduino-Pico core. RP2350 is the primary architecture, and the Pimoroni PicoPlus2 is the primary board. Raspberry Pi Pico and Pico W remain supported as RP2040 compatibility targets. RP2350 builds still use the RP2350 clock, resources, and hardware-specific features.
 
 ## Resources
 
@@ -72,7 +72,7 @@ arduino-cli compile --fqbn rp2040:rp2040:rpipico:flash=2097152_1048576 .
 arduino-cli compile --fqbn rp2040:rp2040:rpipicow:flash=2097152_1048576 .
 ```
 
-The board flash menu, expressed by the `flash=...` FQBN option above, creates LittleFS. A board selection with `no FS` compiles, but persistent settings, presets, network configuration and the error log cannot operate on that firmware.
+Select a `flash=...` FQBN option above to create LittleFS. A `no FS` build compiles, but it cannot store settings, presets, network configuration, or the error log.
 
 Optional non-network paths can be checked together:
 
@@ -145,7 +145,7 @@ Pin assignments describe the default configuration. SPI displays default to the 
 
 ## Bridge interface options
 
-The complete electrical and sequencing notes are in [Output configuration](output-configuration.md).
+See [Output configuration](output-configuration.md) for the electrical and sequencing notes.
 
 | Name | Default | Purpose |
 | :--- | :--- | :--- |
