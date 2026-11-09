@@ -42,7 +42,7 @@ int menuShadowSpeedIndex = 0;
  * Set to true when Core 0 has finished initializing shared resources. Core 1
  * must not touch waveform settings before this is raised.
  */
-volatile bool systemInitialized = false;
+std::atomic<bool> systemInitialized{false};
 
 // Set in setup() when the main encoder button is held during boot. Settings uses this to bypass flash-loaded values for recovery.
 bool safeModeActive = false;

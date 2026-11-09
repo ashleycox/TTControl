@@ -27,6 +27,14 @@ void HardwareAbstraction::setPinMode(int pin, int mode) {
     pinMode(pin, mode);
 }
 
+void HardwareAbstraction::configureOutput(int pin, bool high) {
+    // Arduino pinMode(OUTPUT) initially drives the cleared latch. Load the
+    // required level with the pin still high impedance to avoid a boot pulse.
+    pinMode(pin, INPUT);
+    gpio_put(pin, high);
+    gpio_set_dir(pin, GPIO_OUT);
+}
+
 void HardwareAbstraction::digitalWrite(int pin, int value) {
     ::digitalWrite(pin, (PinStatus)value);
 }

@@ -10,6 +10,14 @@
 #include "settings.h"
 #include "hal.h"
 #include "globals.h"
+#include <hardware/sync.h>
+#include <pico/time.h>
+
+static uint32_t pulseAgeMs(uint64_t lastPulseUs) {
+    if (lastPulseUs == 0) return UINT32_MAX;
+    uint64_t elapsedMs = (time_us_64() - lastPulseUs) / 1000;
+    return elapsedMs > UINT32_MAX ? UINT32_MAX : (uint32_t)elapsedMs;
+}
 
 SpeedFeedback speedFeedback;
 SpeedFeedback* SpeedFeedback::_instance = nullptr;
@@ -24,7 +32,6 @@ SpeedFeedback::SpeedFeedback() {
     _debounceUs = 0;
     _count = 0;
     _lastPulseUs = 0;
-    _lastAcceptedEdgeUs = 0;
     _invalidTransitions = 0;
     _debouncedTransitions = 0;
     _acceptedTransitions = 0;
@@ -83,24 +90,24 @@ void SpeedFeedback::begin() {
 void SpeedFeedback::configure() {
 #if CLOSED_LOOP_SPEED_ENABLE
     // Snapshot pin state before enabling counting so the first interrupt has a valid previous state.
-    bool a = hal.digitalRead(PIN_SPEED_SENSOR_A) == HIGH;
-    bool b = hal.digitalRead(PIN_SPEED_SENSOR_B) == HIGH;
     GlobalSettings& g = settings.get();
 
-    noInterrupts();
+    uint32_t irqState = save_and_disable_interrupts();
+    bool a = hal.digitalRead(PIN_SPEED_SENSOR_A) == HIGH;
+    bool b = hal.digitalRead(PIN_SPEED_SENSOR_B) == HIGH;
     _configured = g.closedLoopEnabled;
     _sensorMode = g.closedLoopSensorMode;
     _pulseEdge = g.closedLoopPulseEdge;
     _quadratureMode = g.closedLoopQuadratureMode;
     _reverseDirection = g.closedLoopReverseDirection;
     _debounceUs = g.closedLoopDebounceUs;
+    _timeoutMs = g.closedLoopTimeoutMs;
     _lastAState = a;
     _lastBState = b;
     _lastQuadState = ((uint8_t)a << 1) | (uint8_t)b;
-    interrupts();
+    restore_interrupts(irqState);
 
     _countsPerRev = g.closedLoopCountsPerRev;
-    _timeoutMs = g.closedLoopTimeoutMs;
     _updateIntervalMs = g.closedLoopUpdateIntervalMs;
     _filterAlpha = g.closedLoopFilterAlpha;
     ClosedLoopSpeedTuning& t = settings.getCurrentClosedLoopTuning();
@@ -119,10 +126,9 @@ void SpeedFeedback::reset() {
 }
 
 void SpeedFeedback::resetCounters() {
-    noInterrupts();
+    uint32_t irqState = save_and_disable_interrupts();
     _count = 0;
     _lastPulseUs = 0;
-    _lastAcceptedEdgeUs = 0;
     _invalidTransitions = 0;
     _debouncedTransitions = 0;
     _acceptedTransitions = 0;
@@ -136,7 +142,7 @@ void SpeedFeedback::resetCounters() {
     _intervalJitterSumUs = 0;
     _lastDirection = SPEED_FEEDBACK_DIR_UNKNOWN;
     _lastRawDirection = SPEED_FEEDBACK_DIR_UNKNOWN;
-    interrupts();
+    restore_interrupts(irqState);
 }
 
 void SpeedFeedback::resetMeasurements() {
@@ -156,13 +162,13 @@ void SpeedFeedback::resetMeasurements() {
 void SpeedFeedback::beginSetupCapture() {
     // Start with a clean counter window so the suggested counts/rev is the count delta for the user's manual revolution.
     reset();
-    noInterrupts();
+    uint32_t irqState = save_and_disable_interrupts();
     _setupStartCount = _count;
     _setupStartInvalidTransitions = _invalidTransitions;
     _setupStartDebouncedTransitions = _debouncedTransitions;
-    interrupts();
-    _setupStartMs = hal.getMillis();
     _setupActive = true;
+    restore_interrupts(irqState);
+    _setupStartMs = hal.getMillis();
 }
 
 void SpeedFeedback::cancelSetupCapture() {
@@ -176,17 +182,15 @@ void SpeedFeedback::update(float targetRpm) {
     _lockTimeMs = tuning.lockTimeMs;
     _lockToleranceRpm = tuning.lockToleranceRpm;
 
-    int32_t count;
-    uint32_t lastPulseUs;
-    noInterrupts();
-    count = _count;
-    lastPulseUs = _lastPulseUs;
-    interrupts();
+    uint32_t irqState = save_and_disable_interrupts();
+    uint32_t count = _count;
+    uint64_t lastPulseUs = _lastPulseUs;
+    uint32_t lastIntervalUs = _lastIntervalUs;
+    restore_interrupts(irqState);
 
     uint32_t nowMs = hal.getMillis();
-    uint32_t nowUs = hal.getMicros();
-    uint32_t pulseAgeMs = lastPulseUs == 0 ? UINT32_MAX : (nowUs - lastPulseUs) / 1000UL;
-    bool signalValid = _configured && lastPulseUs != 0 && pulseAgeMs <= _timeoutMs;
+    uint32_t ageMs = pulseAgeMs(lastPulseUs);
+    bool signalValid = _configured && lastIntervalUs != 0 && ageMs <= _timeoutMs;
 
     if (_lastSampleMs == 0) {
         _lastSampleMs = nowMs;
@@ -196,20 +200,20 @@ void SpeedFeedback::update(float targetRpm) {
     }
 
     uint32_t elapsedMs = nowMs - _lastSampleMs;
-    if (elapsedMs < _updateIntervalMs) {
+    if (elapsedMs < _updateIntervalMs && signalValid == _signalValid) {
         _signalValid = signalValid;
         _rpmError = _targetRpm - _filteredRpm;
         return;
     }
 
-    int32_t delta = count - _lastSampleCount;
+    int32_t delta = (int32_t)(count - _lastSampleCount);
     _lastCountDelta = delta;
     _lastSampleCount = count;
     _lastSampleMs = nowMs;
     _sampleSequence++;
     _signalValid = signalValid;
 
-    if (!signalValid || _countsPerRev == 0 || elapsedMs == 0) {
+    if (!signalValid || _countsPerRev == 0) {
         // Drop stale speed estimates immediately when the signal is lost so closed-loop code cannot keep correcting from old RPM data.
         _measuredRpm = 0.0f;
         _filteredRpm = 0.0f;
@@ -219,8 +223,15 @@ void SpeedFeedback::update(float targetRpm) {
         return;
     }
 
-    float revolutions = (float)abs(delta) / (float)_countsPerRev;
-    _measuredRpm = revolutions * (60000.0f / (float)elapsedMs);
+    // At low pulse rates the counting window often contains zero edges.
+    // Measure the edge period there, and use count averaging for dense encoders.
+    float edgeCount = fabsf((float)delta);
+    if (elapsedMs != 0 && edgeCount >= 3.0f) {
+        _measuredRpm = edgeCount * 60000.0f / ((float)_countsPerRev * elapsedMs);
+    } else {
+        uint32_t effectiveIntervalUs = max(lastIntervalUs, ageMs * 1000u);
+        _measuredRpm = 60000000.0f / ((float)_countsPerRev * effectiveIntervalUs);
+    }
     if (_filteredRpm <= 0.0f) {
         _filteredRpm = _measuredRpm;
     } else {
@@ -242,7 +253,6 @@ void SpeedFeedback::update(float targetRpm) {
 
 SpeedFeedbackStatus SpeedFeedback::getStatus() {
     SpeedFeedbackStatus status;
-    uint32_t nowUs = hal.getMicros();
     uint32_t acceptedTransitions;
     uint32_t intervalSamples;
     uint32_t intervalJitterSamples;
@@ -253,7 +263,7 @@ SpeedFeedbackStatus SpeedFeedback::getStatus() {
     uint64_t intervalJitterSumUs;
 
     // Copy ISR-owned fields in one critical section, then derive percentages and ages after interrupts are restored.
-    noInterrupts();
+    uint32_t irqState = save_and_disable_interrupts();
     status.configured = _configured;
     status.count = _count;
     status.invalidTransitions = _invalidTransitions;
@@ -270,8 +280,8 @@ SpeedFeedbackStatus SpeedFeedback::getStatus() {
     status.rawDirection = _lastRawDirection;
     status.pinAHigh = _lastAState;
     status.pinBHigh = _lastBState;
-    uint32_t lastPulseUs = _lastPulseUs;
-    interrupts();
+    uint64_t lastPulseUs = _lastPulseUs;
+    restore_interrupts(irqState);
 
     status.signalValid = _signalValid;
     status.locked = _locked;
@@ -294,7 +304,7 @@ SpeedFeedbackStatus SpeedFeedback::getStatus() {
         ((float)status.invalidTransitions * 100.0f) / (float)status.totalTransitions : 0.0f;
     status.debouncedTransitionPercent = status.totalTransitions > 0 ?
         ((float)status.debouncedTransitions * 100.0f) / (float)status.totalTransitions : 0.0f;
-    status.lastPulseAgeMs = lastPulseUs == 0 ? UINT32_MAX : (nowUs - lastPulseUs) / 1000UL;
+    status.lastPulseAgeMs = pulseAgeMs(lastPulseUs);
     status.sampleTimeMs = _lastSampleMs;
     status.sampleSequence = _sampleSequence;
     return status;
@@ -302,11 +312,11 @@ SpeedFeedbackStatus SpeedFeedback::getStatus() {
 
 SpeedFeedbackSetupStatus SpeedFeedback::getSetupStatus() {
     SpeedFeedbackSetupStatus status;
-    int32_t count;
+    uint32_t count;
     uint32_t invalidTransitions;
     uint32_t debouncedTransitions;
 
-    noInterrupts();
+    uint32_t irqState = save_and_disable_interrupts();
     count = _count;
     invalidTransitions = _invalidTransitions;
     debouncedTransitions = _debouncedTransitions;
@@ -316,14 +326,14 @@ SpeedFeedbackSetupStatus SpeedFeedback::getSetupStatus() {
     status.correctedDirection = _lastDirection;
     status.suggestedSensorMode = _sensorMode;
     status.suggestedQuadratureMode = _quadratureMode;
-    interrupts();
+    restore_interrupts(irqState);
 
     status.active = _setupActive;
     status.elapsedMs = _setupActive ? hal.getMillis() - _setupStartMs : 0;
-    status.countDelta = count - _setupStartCount;
+    status.countDelta = (int32_t)(count - _setupStartCount);
     status.invalidDelta = invalidTransitions - _setupStartInvalidTransitions;
     status.debouncedDelta = debouncedTransitions - _setupStartDebouncedTransitions;
-    int32_t absDelta = abs(status.countDelta);
+    uint32_t absDelta = status.countDelta < 0 ? 0u - (uint32_t)status.countDelta : (uint32_t)status.countDelta;
     /*
      * A single manual revolution should be small enough to fit uint16_t and
      * large enough to infer counts/rev. Larger values are treated as invalid
@@ -342,21 +352,22 @@ void SpeedFeedback::handleInterrupt() {
 #if CLOSED_LOOP_SPEED_ENABLE
     if (!_configured && !_setupActive) return;
 
-    // Debounce is based on accepted edges, not all pin changes, so rejected chatter does not keep extending the debounce window forever.
-    uint32_t nowUs = micros();
-    if (_debounceUs > 0 && (nowUs - _lastAcceptedEdgeUs) < _debounceUs) {
-        _debouncedTransitions++;
-        return;
-    }
-
+    // Observe every GPIO state change, but debounce only edges selected for
+    // counting. A narrow pulse's opposite edge must still update the pin state.
+    uint64_t nowUs = time_us_64();
     bool a = digitalRead(PIN_SPEED_SENSOR_A) == HIGH;
     bool b = digitalRead(PIN_SPEED_SENSOR_B) == HIGH;
+    bool previousA = _lastAState;
+    _lastAState = a;
+    _lastBState = b;
+    bool inDebounce = _lastPulseUs != 0 && nowUs - _lastPulseUs < _debounceUs;
 
     if (_sensorMode == CLOSED_LOOP_SENSOR_PULSE) {
-        bool previousA = _lastAState;
-        _lastAState = a;
-        _lastBState = b;
         if (!acceptsPulseEdge(previousA, a)) return;
+        if (inDebounce) {
+            _debouncedTransitions++;
+            return;
+        }
 
         _lastRawDirection = SPEED_FEEDBACK_DIR_FORWARD;
         _lastDirection = SPEED_FEEDBACK_DIR_FORWARD;
@@ -371,36 +382,29 @@ void SpeedFeedback::handleInterrupt() {
 
     int8_t delta = quadratureDelta(previousState, currentState);
     if (delta == 0) {
-        // A two-bit jump means the encoder skipped an intermediate state or the input is noisy. Track it for diagnostics and resynchronize.
+        // Resynchronize after an invalid two-bit transition.
         _invalidTransitions++;
-        _lastQuadState = currentState;
-        _lastAState = a;
-        _lastBState = b;
-        return;
-    }
+    } else if (shouldCountQuadratureStep(previousState, currentState)) {
+        if (inDebounce) {
+            _debouncedTransitions++;
+            return;
+        }
 
-    if (!shouldCountQuadratureStep(previousState, currentState)) {
-        _lastQuadState = currentState;
-        _lastAState = a;
-        _lastBState = b;
-        return;
+        _lastRawDirection = delta >= 0 ? SPEED_FEEDBACK_DIR_FORWARD : SPEED_FEEDBACK_DIR_REVERSE;
+        int8_t correctedDelta = _reverseDirection ? -delta : delta;
+        _count += correctedDelta;
+        _lastDirection = correctedDelta >= 0 ? SPEED_FEEDBACK_DIR_FORWARD : SPEED_FEEDBACK_DIR_REVERSE;
+        recordAcceptedTransition(nowUs);
     }
-
-    _lastRawDirection = delta >= 0 ? SPEED_FEEDBACK_DIR_FORWARD : SPEED_FEEDBACK_DIR_REVERSE;
-    int8_t correctedDelta = _reverseDirection ? -delta : delta;
-    _count += correctedDelta;
-    _lastDirection = correctedDelta >= 0 ? SPEED_FEEDBACK_DIR_FORWARD : SPEED_FEEDBACK_DIR_REVERSE;
-    recordAcceptedTransition(nowUs);
     _lastQuadState = currentState;
-    _lastAState = a;
-    _lastBState = b;
 #endif
 }
 
-void SpeedFeedback::recordAcceptedTransition(uint32_t nowUs) {
+void SpeedFeedback::recordAcceptedTransition(uint64_t nowUs) {
 #if CLOSED_LOOP_SPEED_ENABLE
-    if (_lastPulseUs != 0) {
-        uint32_t intervalUs = nowUs - _lastPulseUs;
+    uint64_t elapsedUs = nowUs - _lastPulseUs;
+    if (_lastPulseUs != 0 && elapsedUs <= (uint64_t)_timeoutMs * 1000) {
+        uint32_t intervalUs = (uint32_t)elapsedUs;
         _lastIntervalUs = intervalUs;
         if (_minIntervalUs == 0 || intervalUs < _minIntervalUs) _minIntervalUs = intervalUs;
         if (intervalUs > _maxIntervalUs) _maxIntervalUs = intervalUs;
@@ -414,11 +418,14 @@ void SpeedFeedback::recordAcceptedTransition(uint32_t nowUs) {
             _intervalJitterSamples++;
         }
         _previousIntervalUs = intervalUs;
+    } else {
+        // After a dropout, a single edge cannot establish a new speed.
+        _lastIntervalUs = 0;
+        _previousIntervalUs = 0;
     }
 
     _acceptedTransitions++;
     _lastPulseUs = nowUs;
-    _lastAcceptedEdgeUs = nowUs;
 #else
     (void)nowUs;
 #endif

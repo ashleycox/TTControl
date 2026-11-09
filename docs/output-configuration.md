@@ -64,7 +64,7 @@ Boards differ in the signals they expose, so there are no generic board profiles
 
 Boards exposing independent `EN1`, `EN2`, and `EN3` use GP17, GP18, and GP19 by default. Sleep and reset default to GP20 and GP3 when enabled. These pins are available on standard Pico 2 W boards and only overlap fourth-channel linear hardware, which is incompatible with the three-phase bridge backend. Each capability has an associated polarity option. At least one real hardware disable path is required in a bridge build: shared enable, phase enables, or sleep. Compile-time pin checks reject conflicting assignments.
 
-The default SimpleFOC-style arrangement is a shared active-high enable plus a separate active-low fault input. Set `POWER_STAGE_SHARED_ENABLE` to `0` for a board that only exposes phase enables. Set `POWER_STAGE_PHASE_ENABLES` to `1` in addition to the shared enable when both are wired; the firmware then uses both interlocks.
+The default SimpleFOC-style arrangement is a shared active-high enable plus a separate active-low fault input. In shared open-drain mode, the combined signal uses `PIN_POWER_STAGE_ENABLE` with an external pull-up. This mode requires active-high enable and active-low fault. Set `POWER_STAGE_SHARED_ENABLE` to `0` for a board that only exposes phase enables. Set `POWER_STAGE_PHASE_ENABLES` to `1` in addition to the shared enable when both are wired; the firmware then uses both interlocks.
 
 When independent phase enables are compiled, the active output count controls their mask: one output enables A, two enable A+B, and three enable A+B+C. Reducing the output count while running disables the removed legs immediately. Increasing it leaves newly required legs disabled until the next normal motor start, so they pass through the neutral-buffer and enable-delay sequence before being connected.
 
@@ -97,7 +97,7 @@ At boot the firmware configures the bridge enable output at its inactive level b
 
 1. Holds every configured enable path inactive and optionally asserts reset.
 2. Publishes zero amplitude and enables DMA waveform output.
-3. Releases reset, wakes the stage, and waits for complete neutral PWM buffers.
+3. Waits for complete neutral PWM buffers to pass through DMA, then releases reset, wakes the stage, and waits for the wake delay.
 4. Enables the optional per-phase controls together and observes their settling delay.
 5. Enables the bridge globally, or completes the equivalent phase/sleep-only sequence.
 6. Begins the configured amplitude ramp and records the lifecycle transition.

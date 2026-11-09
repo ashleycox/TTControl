@@ -80,8 +80,8 @@ private:
     volatile bool _enablePending;
     volatile bool _faultLatched;
     volatile bool _faultReportPending;
-    uint32_t _enableRequestMs;
-    uint32_t _enableRequestBufferCount;
+    volatile bool _sharedEnableReleased;
+    uint32_t _enableRequestDmaCount;
     volatile PowerStageState _state;
     volatile PowerStageState _faultOriginState;
     volatile uint8_t _phaseEnableMask;
@@ -91,6 +91,7 @@ private:
 
     void writeEnable(bool active);
     void writePhaseEnables(bool active);
+    void writePhaseEnableMask(uint8_t mask);
     uint8_t configuredPhaseEnableMask() const;
     void writeSleep(bool active);
     void writeReset(bool asserted);

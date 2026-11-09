@@ -58,6 +58,7 @@ MotorController::MotorController() {
     _isKicking = false;
     _kickEndTime = 0;
     _waitingForPowerStage = false;
+    _startDmaIrqCount = 0;
     _ampReductionStartTime = 0;
     _isReducedAmp = false;
     _brakePulseLastToggle = 0;
@@ -66,6 +67,7 @@ MotorController::MotorController() {
     _activeBrakeDurationMs = 0.0f;
     _activeBrakePulseGapMs = 0.0f;
     _activeBrakeStartFreq = 0.0f;
+    _activeBrakeStartAmplitude = 0.0f;
     _activeBrakeStopFreq = 0.0f;
     _activeSoftStopCutoff = 0.0f;
     _activeBrakeMuteOnComplete = false;
@@ -85,6 +87,7 @@ MotorController::MotorController() {
     _kickRampStartTime = 0;
     _kickRampDuration = 0.0;
     _closedLoopActive = false;
+    _closedLoopHasEngaged = false;
     _closedLoopTargetRpm = 0.0;
     _closedLoopRequestedTargetRpm = 0.0;
     _closedLoopRampTargetRpm = 0.0;
@@ -129,35 +132,30 @@ MotorController::MotorController() {
     _sweepSpeed = 0.0;
     _sweepCurrentValue = 0.0;
     _sweepStartMs = 0;
-    for (int i = 0; i < 4; i++) {
-        _sweepOriginalPhaseOffset[i] = 0.0f;
-        _sweepOriginalChannelAmplitude[i] = 100;
-    }
-    _sweepOriginalSpeedMode = SPEED_33;
-    _sweepHasOriginalTuning = false;
     _settingsDirty = false;
     _lastSettingsChange = 0;
 }
 
 void MotorController::begin() {
-    // Configure relay pins before any state transition can energize outputs.
+    // Preload each relay's inactive level before enabling its GPIO driver.
 #if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_LINEAR_PWM
-    hal.setPinMode(PIN_RELAY_STANDBY, OUTPUT);
-#endif
+    bool inactiveHigh = !settings.get().relayActiveHigh;
+    hal.configureOutput(PIN_RELAY_STANDBY, inactiveHigh);
 
     if (ENABLE_MUTE_RELAYS) {
         if (ENABLE_DPDT_RELAYS) {
-            hal.setPinMode(PIN_RELAY_DPDT_1, OUTPUT);
-            hal.setPinMode(PIN_RELAY_DPDT_2, OUTPUT);
+            hal.configureOutput(PIN_RELAY_DPDT_1, inactiveHigh);
+            hal.configureOutput(PIN_RELAY_DPDT_2, inactiveHigh);
         } else {
-            hal.setPinMode(PIN_MUTE_PHASE_A, OUTPUT);
-            hal.setPinMode(PIN_MUTE_PHASE_B, OUTPUT);
-            hal.setPinMode(PIN_MUTE_PHASE_C, OUTPUT);
+            hal.configureOutput(PIN_MUTE_PHASE_A, inactiveHigh);
+            hal.configureOutput(PIN_MUTE_PHASE_B, inactiveHigh);
+            hal.configureOutput(PIN_MUTE_PHASE_C, inactiveHigh);
 #if ENABLE_4_CHANNEL_SUPPORT
-            hal.setPinMode(PIN_MUTE_PHASE_D, OUTPUT);
+            hal.configureOutput(PIN_MUTE_PHASE_D, inactiveHigh);
 #endif
         }
     }
+#endif
 
     // Initialize relays muted/off and start the power-on delay window.
     _relaysActive = false;
@@ -189,29 +187,19 @@ void MotorController::begin() {
 }
 
 bool MotorController::startOutputSweep(OutputSweepParameter parameter, float minimum, float maximum, float speed) {
-    if (_relayTestMode || errorHandler.hasCriticalError()) return false;
-    if (minimum >= maximum || speed <= 0.0f) return false;
+    if (_relayTestMode || _isSweepingMode || errorHandler.hasCriticalError()) return false;
+    if (!isfinite(minimum) || !isfinite(maximum) || !isfinite(speed) ||
+        minimum >= maximum || speed <= 0.0f) return false;
     if (parameter > SWEEP_GAIN_D) return false;
     if (parameter >= SWEEP_GAIN_A && (minimum < 50.0f || maximum > 150.0f)) return false;
     uint8_t channel = parameter >= SWEEP_GAIN_A ? parameter - SWEEP_GAIN_A : parameter - SWEEP_PHASE_A;
     if (parameter != SWEEP_SYMMETRIC_PHASE && channel >= settings.get().phaseMode) return false;
     if (parameter == SWEEP_SYMMETRIC_PHASE && settings.get().phaseMode == PHASE_4) return false;
 
-    SpeedSettings& activeSpeed = settings.getCurrentSpeedSettings();
-    for (int i = 0; i < 4; i++) {
-        _sweepOriginalPhaseOffset[i] = activeSpeed.phaseOffset[i];
-        _sweepOriginalChannelAmplitude[i] = activeSpeed.channelAmplitude[i];
-    }
-    _sweepOriginalSpeedMode = _currentSpeedMode;
-    _sweepHasOriginalTuning = true;
-
     _wasRunningBeforeSweep = isRunning();
-    if (!isRunning()) {
+    if (!_wasRunningBeforeSweep) {
         start();
-        if (!isRunning()) {
-            _sweepHasOriginalTuning = false;
-            return false;
-        }
+        if (!isRunning()) return false;
     }
 
     _isSweepingMode = true;
@@ -225,16 +213,13 @@ bool MotorController::startOutputSweep(OutputSweepParameter parameter, float min
 }
 
 void MotorController::stopOutputSweep(bool keepCurrentValue) {
-    if (keepCurrentValue) {
-        _sweepHasOriginalTuning = false;
-    } else {
-        restoreSweepTuning();
-    }
+    if (!_isSweepingMode) return;
+    SpeedSettings& tune = settings.getCurrentSpeedSettings();
+    if (keepCurrentValue) applySweepValue(tune);
     _isSweepingMode = false;
+    waveform.updateSettings(_currentFreq, tune, settings.get().phaseMode);
 
-    if (!_wasRunningBeforeSweep) {
-        stop();
-    }
+    if (!_wasRunningBeforeSweep) stop();
 }
 
 void MotorController::update() {
@@ -255,15 +240,23 @@ void MotorController::update() {
 
             // Bridge enable is non-blocking: hold a neutral waveform until complete DMA buffers and the driver wake delay have elapsed.
             if (_waitingForPowerStage) {
-                setOutputAmplitude(0.0f);
-                if (!powerStage.isEnabled()) break;
+                if (!powerStage.isEnabled() || !waveform.isDmaRunning()) break;
+#if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_LINEAR_PWM
+                // A quick restart must not expose stale PWM from before stop.
+                if (waveform.getDmaIrqCount() - _startDmaIrqCount < POWER_STAGE_NEUTRAL_BUFFER_COUNT ||
+                    waveform.getNeutralBufferCount() < POWER_STAGE_NEUTRAL_BUFFER_COUNT) break;
+#endif
                 _waitingForPowerStage = false;
                 _stateStartTime = now;
+                if (_isKicking) {
+                    _kickEndTime = now + settings.getCurrentSpeedSettings().startupKickDuration * 1000u;
+                }
+                waveform.setEnabled(true);
             }
 
             // 1. Startup Kick Logic (High torque start)
             if (_isKicking) {
-                if (!deadlinePending(now, _kickEndTime)) {
+                if ((int32_t)(now - _kickEndTime) >= 0) {
                     _isKicking = false;
 
                     // Transition from Kick frequency to Target frequency
@@ -299,17 +292,19 @@ void MotorController::update() {
 
             // 3. Amplitude Soft Start Logic
             {
-                float duration = settings.getCurrentSpeedSettings().softStartDuration * 1000.0;
+                _targetAmp = settings.get().maxAmplitude / 100.0f;
+                float duration = settings.getCurrentSpeedSettings().softStartDuration * 1000.0f;
                 float elapsed = now - _stateStartTime;
 
                 if (elapsed >= duration) {
-                    // Soft start complete, transition to RUNNING
-                    _state = STATE_RUNNING;
-                    powerStage.notifyRunning();
                     _currentAmp = _targetAmp;
-                    _ampReductionStartTime = now; // Start timer for amplitude reduction
-                    speedFeedback.reset();
-                    scheduleClosedLoopEngage(now);
+                    if (!_isKicking && !_isKickRamping) {
+                        _state = STATE_RUNNING;
+                        powerStage.notifyRunning();
+                        _ampReductionStartTime = now;
+                        speedFeedback.reset();
+                        scheduleClosedLoopEngage(now);
+                    }
                 } else {
                     _currentAmp = calculateSoftStartAmp(elapsed, duration);
                 }
@@ -338,6 +333,7 @@ void MotorController::update() {
                         _currentFreq = _rampTargetFreq;
                         setCommandedFrequency(_currentFreq);
                         speedFeedback.reset();
+                        resetClosedLoopMetrics();
                         scheduleClosedLoopEngage(now);
                     } else {
                         float t = _rampDuration > 0.0f ? elapsed / _rampDuration : 1.0f;
@@ -380,17 +376,12 @@ void MotorController::update() {
                     }
                 }
 
-                // Reduced amplitude saves heat/noise after the platter has had time to settle at speed.
-                if (!_isReducedAmp) {
-                    uint32_t delaySec = settings.getCurrentSpeedSettings().amplitudeDelay;
-                    uint32_t delayMs = delaySec * 1000;
-
-                    if (now - _ampReductionStartTime >= delayMs) {
-                        _isReducedAmp = true;
-                        float reducePercent = (float)settings.getCurrentSpeedSettings().reducedAmplitude / 100.0;
-                        _currentAmp = _targetAmp * reducePercent;
-                    }
-                }
+                // Recompute the envelope so live amplitude limits take effect
+                // immediately, including while running at reduced amplitude.
+                _targetAmp = settings.get().maxAmplitude / 100.0f;
+                const SpeedSettings& tune = settings.getCurrentSpeedSettings();
+                if (now - _ampReductionStartTime >= tune.amplitudeDelay * 1000u) _isReducedAmp = true;
+                _currentAmp = _isReducedAmp ? _targetAmp * (tune.reducedAmplitude / 100.0f) : _targetAmp;
 
 #if CLOSED_LOOP_SPEED_ENABLE
                 {
@@ -420,22 +411,9 @@ void MotorController::update() {
                             currentSep = _sweepMaximum - ((modTime - period / 2.0) * _sweepSpeed);
                         }
 
-                        SpeedSettings& s = settings.getCurrentSpeedSettings();
+                        SpeedSettings s = settings.getCurrentSpeedSettings();
                         _sweepCurrentValue = currentSep;
-                        if (_sweepParameter == SWEEP_SYMMETRIC_PHASE) {
-                            if (settings.get().motorTopology == MOTOR_TOPOLOGY_TWIN_PHASE_SYNCHRONOUS && settings.get().phaseMode >= PHASE_3) {
-                                s.phaseOffset[0] = 0.0f;
-                                s.phaseOffset[1] = currentSep * 2.0f;
-                                s.phaseOffset[2] = currentSep + 180.0f;
-                            } else {
-                                for (uint8_t i = 1; i < settings.get().phaseMode; i++) s.phaseOffset[i] = currentSep * i;
-                            }
-                        } else if (_sweepParameter >= SWEEP_PHASE_A && _sweepParameter <= SWEEP_PHASE_D) {
-                            s.phaseOffset[_sweepParameter - SWEEP_PHASE_A] = currentSep;
-                        } else {
-                            s.channelAmplitude[_sweepParameter - SWEEP_GAIN_A] = (uint8_t)constrain(lroundf(currentSep), 50L, 150L);
-                        }
-
+                        applySweepValue(s);
                         waveform.updateSettings(_targetFreq, s, settings.get().phaseMode);
                         _currentFreq = _targetFreq;
                         currentFrequency = _currentFreq;
@@ -526,7 +504,8 @@ void MotorController::update() {
      * press or encoder step.
      */
     if (_settingsDirty && (now - _lastSettingsChange > 2000)) {
-        if (settings.save()) {
+        _lastSettingsChange = now;
+        if (settings.saveRuntimeState()) {
             _settingsDirty = false;
         } else if (safeModeActive) {
             // Safe Mode intentionally keeps the selected speed in RAM only.
@@ -552,6 +531,8 @@ void MotorController::start() {
         }
     }
 
+    if (!ENABLE_STANDBY) setStandbyRelay(true);
+
     _state = STATE_STARTING;
     _stateStartTime = hal.getMillis();
     settings.syncRuntimeClock();
@@ -566,7 +547,6 @@ void MotorController::start() {
     SpeedSettings& s = settings.getCurrentSpeedSettings();
     if (s.startupKick > 1) {
         _isKicking = true;
-        _kickEndTime = hal.getMillis() + (s.startupKickDuration * 1000);
         setCommandedFrequency(_targetFreq * s.startupKick);
     } else {
         _isKicking = false;
@@ -574,13 +554,14 @@ void MotorController::start() {
     }
 
     setOutputAmplitude(0.0f);
-    waveform.setEnabled(true);
     if (!powerStage.requestEnable()) {
         waveform.setEnabled(false);
         _state = STATE_STOPPED;
         return;
     }
-    _waitingForPowerStage = !powerStage.isEnabled();
+    _waitingForPowerStage = true;
+    _startDmaIrqCount = waveform.getDmaIrqCount();
+    currentMotorState = _state;
 
     // Linear builds can now unmute their downstream amplifier. Bridge builds keep this relay feature compiled out.
     if (settings.get().muteRelayLinkStartStop) {
@@ -592,7 +573,27 @@ void MotorController::stop() {
     if (_relayTestMode) return;
     if (_state == STATE_STOPPED || _state == STATE_STANDBY || _state == STATE_STOPPING) return;
 
+    if (_waitingForPowerStage) {
+        // A stop before driver readiness must cancel the enable, not begin
+        // an active brake that could energise a motor which never started.
+        forceDriveOutputsOff();
+        clearMotionState();
+        _state = STATE_STOPPED;
+        currentMotorState = _state;
+        if (settings.get().pitchResetOnStop) resetPitch();
+        if (settings.get().muteRelayLinkStandby && !settings.get().muteRelayLinkStartStop) setRelays(true);
+        return;
+    }
+
+    if (_isSweepingMode) {
+        _isSweepingMode = false;
+        waveform.updateSettings(_currentFreq, settings.getCurrentSpeedSettings(), settings.get().phaseMode);
+    }
+    _isSpeedRamping = false;
+    _isKicking = false;
+    _isKickRamping = false;
     _state = STATE_STOPPING;
+    currentMotorState = _state;
     powerStage.notifyStopping();
     _stateStartTime = hal.getMillis();
     resetClosedLoopControl(false);
@@ -604,12 +605,18 @@ void MotorController::stop() {
     _activeBrakeDurationMs = settings.get().brakeDuration * 1000.0f;
     _activeBrakePulseGapMs = settings.get().brakePulseGap * 1000.0f;
     _activeBrakeStartFreq = settings.get().brakeStartFreq;
+    _activeBrakeStartAmplitude = _currentAmp;
     _activeBrakeStopFreq = settings.get().brakeStopFreq;
     _activeSoftStopCutoff = settings.get().softStopCutoff;
     _activeBrakeMuteOnComplete = settings.get().muteRelayLinkStartStop;
 
     // Configure braking before entering the periodic braking handler.
-    if (_activeBrakeMode == BRAKE_PULSE) {
+    if (_activeBrakeDurationMs <= 0.0f ||
+        (_activeBrakeMode == BRAKE_SOFT_STOP && fabsf(_targetFreq) <= _activeSoftStopCutoff)) {
+        _activeBrakeDurationMs = 0.0f;
+        handleBraking(_stateStartTime);
+        currentMotorState = _state;
+    } else if (_activeBrakeMode == BRAKE_PULSE) {
         _brakePulseState = true;
         _brakePulseLastToggle = hal.getMillis();
         // Reverse frequency for braking torque
@@ -633,9 +640,9 @@ void MotorController::handleBraking(uint32_t now) {
     if (elapsed >= duration) {
         _state = STATE_STOPPED;
         _currentAmp = 0.0;
-        setOutputAmplitude(0.0f);
         powerStage.disable();
         waveform.setEnabled(false);
+        _appliedAmp = -1.0f; // Republish the initial amplitude at the next start.
 
         if (_activeBrakeMuteOnComplete) {
             setRelays(false); // Mute
@@ -693,11 +700,7 @@ void MotorController::handleBraking(uint32_t now) {
     }
     else {
         // Default (BRAKE_OFF): Simple amplitude ramp down (or instant cut if duration is 0)
-        if (duration <= 0) {
-            _currentAmp = 0.0;
-        } else {
-            _currentAmp = _targetAmp * (1.0 - (elapsed / duration));
-        }
+        _currentAmp = _activeBrakeStartAmplitude * (1.0f - (elapsed / duration));
         applyDriveAmplitude();
     }
 }
@@ -800,7 +803,6 @@ void MotorController::toggleStandby() {
         }
     } else {
         // Going to sleep
-        restoreSweepTuning();
         clearMotionState();
         resetPitch();
         resetClosedLoopControl(true);
@@ -812,7 +814,7 @@ void MotorController::toggleStandby() {
         settings.resetSessionRuntime();
 
         // Save Total Runtime (Silent)
-        if (!settings.save(false) && !safeModeActive) {
+        if (!settings.saveRuntimeState() && !safeModeActive) {
             errorHandler.report(ERR_SETTINGS_CORRUPT, "Runtime settings save failed", false);
         }
     }
@@ -829,11 +831,10 @@ void MotorController::emergencyStop() {
     _state = ENABLE_STANDBY ? STATE_STANDBY : STATE_STOPPED;
     currentMotorState = _state;
 
-    restoreSweepTuning();
+    forceDriveOutputsOff();
+    setStandbyRelay(false);
     clearMotionState();
     resetClosedLoopControl(true);
-    forceDriveOutputsOff();
-    setStandbyRelay(_state != STATE_STANDBY);
     settings.resetSessionRuntime();
 }
 
@@ -872,6 +873,7 @@ void MotorController::setSpeed(SpeedMode mode) {
     if (mode == SPEED_78 && !settings.get().enable78rpm) mode = SPEED_45;
     if (_currentSpeedMode == mode) return;
 
+    _isSweepingMode = false;
     SpeedMode previousSpeedMode = _currentSpeedMode;
     float previousTargetRpm = calculateClosedLoopTargetRpmForSpeed(previousSpeedMode);
 
@@ -901,6 +903,7 @@ void MotorController::setSpeed(SpeedMode mode) {
             _targetFreq = newTarget;
             _currentFreq = _targetFreq;
             currentFrequency = _currentFreq;
+            resetClosedLoopControl(true);
             scheduleClosedLoopEngage(hal.getMillis());
             waveform.updateSettings(_currentFreq, s, settings.get().phaseMode);
         }
@@ -933,6 +936,7 @@ void MotorController::resetPitch() {
 void MotorController::togglePitchRange() {
     _pitchRange += 10;
     if (_pitchRange > 50) _pitchRange = 10;
+    setPitch(currentPitchPercent);
 }
 
 void MotorController::adjustPitchFreq(float deltaHz) {
@@ -954,6 +958,22 @@ void MotorController::adjustPitchFreq(float deltaHz) {
 }
 
 void MotorController::applySettings() {
+    // Leave the current braking waveform in control until stopping finishes.
+    if (_state == STATE_STOPPING) {
+        settings.get().currentSpeed = _currentSpeedMode;
+        return;
+    }
+
+    SpeedMode selectedSpeed = (SpeedMode)settings.get().currentSpeed;
+    if (selectedSpeed > SPEED_78 || (selectedSpeed == SPEED_78 && !settings.get().enable78rpm)) {
+        selectedSpeed = SPEED_33;
+    }
+    if (selectedSpeed != _currentSpeedMode) {
+        _isSpeedRamping = false;
+        _isSweepingMode = false;
+        _currentSpeedMode = selectedSpeed;
+    }
+    settings.get().currentSpeed = selectedSpeed;
     // Apply the current speed's pitch-adjusted waveform tune. Running mode can still layer closed-loop correction on top during update().
     SpeedSettings& s = settings.getCurrentSpeedSettings();
 
@@ -962,6 +982,7 @@ void MotorController::applySettings() {
     currentFrequency = _currentFreq;
 
     speedFeedback.configure();
+    resetClosedLoopMetrics();
     if (_state == STATE_RUNNING) {
         scheduleClosedLoopEngage(hal.getMillis());
     } else {
@@ -1319,6 +1340,7 @@ float MotorController::clampToCurrentSpeedRange(float freq) const {
 void MotorController::scheduleClosedLoopEngage(uint32_t now) {
     // Delay engagement after starts and speed changes so feedback has time to settle and the PID state starts from clean measurements.
     _closedLoopActive = false;
+    _closedLoopHasEngaged = false;
     _closedLoopCorrectionHz = 0.0f;
     resetClosedLoopPidState();
     _closedLoopTargetLastUpdate = 0;
@@ -1337,6 +1359,7 @@ void MotorController::scheduleClosedLoopEngage(uint32_t now) {
 
 void MotorController::resetClosedLoopControl(bool resetFeedback) {
     _closedLoopActive = false;
+    _closedLoopHasEngaged = false;
     _closedLoopTargetRpm = 0.0f;
     _closedLoopRequestedTargetRpm = 0.0f;
     _closedLoopRampTargetRpm = 0.0f;
@@ -1532,7 +1555,8 @@ bool MotorController::getBaseFrequencyCalibration(float& currentHz,
     averageCorrectionHz = _closedLoopMetrics.averageCorrectionHz;
     proposedHz = currentHz;
 
-    if (_state != STATE_RUNNING || !settings.get().closedLoopEnabled ||
+    if (_state != STATE_RUNNING || _isSpeedRamping || _isSweepingMode || currentPitchPercent != 0.0f ||
+        !_closedLoopActive || !settings.get().closedLoopEnabled ||
         settings.get().closedLoopControlMode != CLOSED_LOOP_CONTROL_CORRECT) {
         if (out && outSize > 0) snprintf(out, outSize, "Run closed-loop correction at the target speed first.");
         return false;
@@ -1618,6 +1642,20 @@ bool MotorController::closedLoopSafetyAllowsCorrection(uint32_t now, const Speed
 #if CLOSED_LOOP_SPEED_ENABLE
     GlobalSettings& g = settings.get();
 
+    if (g.closedLoopSensorMode == CLOSED_LOOP_SENSOR_QUADRATURE &&
+        feedback.direction == SPEED_FEEDBACK_DIR_REVERSE &&
+        g.closedLoopDirectionFaultAction != CLOSED_LOOP_FAULT_IGNORE) {
+        if (!_closedLoopDirectionFaultLatched) {
+            _closedLoopMetrics.directionFaultEvents++;
+        }
+        reportClosedLoopAction("Speed feedback reversed", g.closedLoopDirectionFaultAction, _closedLoopDirectionFaultLatched, &feedback);
+        if (g.closedLoopDirectionFaultAction == CLOSED_LOOP_FAULT_STOP) {
+            return false;
+        }
+    } else if (feedback.direction != SPEED_FEEDBACK_DIR_REVERSE) {
+        _closedLoopDirectionFaultLatched = false;
+    }
+
     // Plausibility and lock timeout checks can warn or stop without changing the rest of the PID calculation code.
     if (feedback.signalValid) {
         bool implausible = false;
@@ -1699,9 +1737,15 @@ float MotorController::applyClosedLoopRampCorrection(uint32_t now, float openLoo
         requestedCorrection = -tuning.rampCorrectionLimitHz;
     }
 
-    _closedLoopCorrectionHz = requestedCorrection;
+    // The destination speed's range may not overlap the origin's. Keep the
+    // planned ramp continuous while bounding the correction to that corridor.
+    const SpeedSettings& destination = settings.getCurrentSpeedSettings();
+    float minFreq = min(_rampStartFreq, destination.minFrequency);
+    float maxFreq = max(_rampStartFreq, destination.maxFrequency);
+    float commandedFreq = constrain(openLoopFreq + requestedCorrection, minFreq, maxFreq);
+    _closedLoopCorrectionHz = commandedFreq - openLoopFreq;
     _closedLoopActive = true;
-    return clampToCurrentSpeedRange(openLoopFreq + _closedLoopCorrectionHz);
+    return commandedFreq;
 #else
     (void)now;
     (void)rampTargetRpm;
@@ -1731,16 +1775,12 @@ float MotorController::applyClosedLoopCorrection(uint32_t now, float openLoopFre
     }
 
     SpeedFeedbackStatus feedback = speedFeedback.getStatus();
-    if (g.closedLoopRequireSignalBeforeEngage && _closedLoopLastUpdate == 0 && !feedback.signalValid) {
-        _closedLoopActive = false;
-        _closedLoopCorrectionHz = 0.0f;
-        resetClosedLoopPidState();
-        return openLoopFreq;
-    }
-
     if (!feedback.signalValid) {
         _closedLoopActive = false;
+        _closedLoopLockWaitStart = 0;
+        _closedLoopLockTimeoutLatched = false;
         resetClosedLoopPidState();
+        if (g.closedLoopRequireSignalBeforeEngage && !_closedLoopHasEngaged) return openLoopFreq;
 
         if (g.closedLoopDropoutAction == CLOSED_LOOP_DROPOUT_STOP) {
             if (!_closedLoopDropoutLatched) _closedLoopMetrics.dropoutEvents++;
@@ -1757,6 +1797,12 @@ float MotorController::applyClosedLoopCorrection(uint32_t now, float openLoopFre
     }
     _closedLoopDropoutLatched = false;
 
+    if (!closedLoopSafetyAllowsCorrection(now, feedback)) {
+        _closedLoopActive = false;
+        _closedLoopCorrectionHz = 0.0f;
+        return openLoopFreq;
+    }
+
     if (g.closedLoopRequireNearTargetBeforeEngage &&
         _closedLoopLastUpdate == 0 &&
         fabs(feedback.rpmError) > g.closedLoopEngageToleranceRpm) {
@@ -1766,30 +1812,11 @@ float MotorController::applyClosedLoopCorrection(uint32_t now, float openLoopFre
         return openLoopFreq;
     }
 
-    if (!closedLoopSafetyAllowsCorrection(now, feedback)) {
-        _closedLoopActive = false;
-        _closedLoopCorrectionHz = 0.0f;
-        return openLoopFreq;
-    }
-
-    if (g.closedLoopSensorMode == CLOSED_LOOP_SENSOR_QUADRATURE &&
-        feedback.direction == SPEED_FEEDBACK_DIR_REVERSE &&
-        g.closedLoopDirectionFaultAction != CLOSED_LOOP_FAULT_IGNORE) {
-        if (!_closedLoopDirectionFaultLatched) {
-            _closedLoopMetrics.directionFaultEvents++;
-        }
-        reportClosedLoopAction("Speed feedback reversed", g.closedLoopDirectionFaultAction, _closedLoopDirectionFaultLatched, &feedback);
-        if (g.closedLoopDirectionFaultAction == CLOSED_LOOP_FAULT_STOP) {
-            return openLoopFreq;
-        }
-    } else if (feedback.direction != SPEED_FEEDBACK_DIR_REVERSE) {
-        _closedLoopDirectionFaultLatched = false;
-    }
-
     uint32_t elapsedMs = _closedLoopLastUpdate == 0 ? 0 : now - _closedLoopLastUpdate;
     if (_closedLoopLastUpdate == 0) {
         _closedLoopLastUpdate = now;
         _closedLoopLastErrorRpm = feedback.rpmError;
+        _closedLoopHasEngaged = true;
         _closedLoopActive = true;
         return clampToCurrentSpeedRange(openLoopFreq + _closedLoopCorrectionHz);
     }
@@ -1803,32 +1830,29 @@ float MotorController::applyClosedLoopCorrection(uint32_t now, float openLoopFre
     if (fabs(errorRpm) < tuning.deadbandRpm) errorRpm = 0.0f;
 
     float proportionalHz = tuning.kp * errorRpm;
-    if (tuning.ki > 0.0f && tuning.integralLimitHz > 0.0f) {
-        _closedLoopIntegralHz += tuning.ki * errorRpm * dt;
-        if (_closedLoopIntegralHz > tuning.integralLimitHz) {
-            _closedLoopIntegralHz = tuning.integralLimitHz;
-        } else if (_closedLoopIntegralHz < -tuning.integralLimitHz) {
-            _closedLoopIntegralHz = -tuning.integralLimitHz;
-        }
-    } else {
-        _closedLoopIntegralHz = 0.0f;
-    }
-
     float derivativeHz = 0.0f;
     if (dt > 0.0f && tuning.kd > 0.0f) {
         derivativeHz = tuning.kd * ((errorRpm - _closedLoopLastErrorRpm) / dt);
     }
 
-    // Correction is expressed in Hz because the actuator is waveform frequency.
-    float requestedCorrection = proportionalHz + _closedLoopIntegralHz + derivativeHz;
-    if (requestedCorrection > tuning.correctionLimitHz) {
-        requestedCorrection = tuning.correctionLimitHz;
-    } else if (requestedCorrection < -tuning.correctionLimitHz) {
-        requestedCorrection = -tuning.correctionLimitHz;
-    }
+    const SpeedSettings& speed = settings.getCurrentSpeedSettings();
+    float lowerCorrection = max(-tuning.correctionLimitHz, speed.minFrequency - openLoopFreq);
+    float upperCorrection = min(tuning.correctionLimitHz, speed.maxFrequency - openLoopFreq);
+    float nextIntegral = constrain(_closedLoopIntegralHz + tuning.ki * errorRpm * dt,
+        -tuning.integralLimitHz, tuning.integralLimitHz);
+    if (tuning.ki <= 0.0f) nextIntegral = 0.0f;
 
-    if (tuning.correctionLimitHz > 0.0f &&
-        fabs(requestedCorrection) >= (tuning.correctionLimitHz - 0.001f)) {
+    float requestedCorrection = proportionalHz + nextIntegral + derivativeHz;
+    bool saturated = tuning.correctionLimitHz > 0.0f &&
+        (requestedCorrection < lowerCorrection || requestedCorrection > upperCorrection);
+    if (!saturated ||
+        (requestedCorrection > upperCorrection && nextIntegral < _closedLoopIntegralHz) ||
+        (requestedCorrection < lowerCorrection && nextIntegral > _closedLoopIntegralHz)) {
+        _closedLoopIntegralHz = nextIntegral;
+    }
+    requestedCorrection = constrain(requestedCorrection, lowerCorrection, upperCorrection);
+
+    if (saturated) {
         if (_closedLoopSaturationStart == 0) {
             _closedLoopSaturationStart = now;
         } else if (g.closedLoopSaturationTimeMs > 0 &&
@@ -1854,7 +1878,7 @@ float MotorController::applyClosedLoopCorrection(uint32_t now, float openLoopFre
         }
     }
 
-    _closedLoopCorrectionHz = requestedCorrection;
+    _closedLoopCorrectionHz = constrain(requestedCorrection, lowerCorrection, upperCorrection);
     _closedLoopLastErrorRpm = errorRpm;
     _closedLoopLastUpdate = now;
     _closedLoopActive = true;
@@ -1926,18 +1950,19 @@ void MotorController::clearMotionState() {
 void MotorController::forceDriveOutputsOff() {
     // Common shutdown path for standby, emergency stop, and relay test entry.
     powerStage.disable();
+    waveform.setEnabled(false);
+    _appliedAmp = -1.0f; // The next start must republish zero before enabling.
     _waitingForPowerStage = false;
     _relayActivationPending = false;
     _relaysActive = false;
     _relayStage = 0;
     setRelays(false);
-    setOutputAmplitude(0.0f);
-    waveform.setEnabled(false);
 }
 
 void MotorController::setRelays(bool active) {
     if (!ENABLE_MUTE_RELAYS) return;
     if (_relayTestMode) return;
+    if (active && errorHandler.hasCriticalError()) active = false;
 
     bool activeHigh = settings.get().relayActiveHigh;
     bool requestedActive = active;
@@ -1988,12 +2013,7 @@ void MotorController::setStandbyRelay(bool active) {
     (void)active;
     return;
 #else
-    if (!ENABLE_STANDBY) {
-        active = true;
-    }
-
-    bool activeHigh = settings.get().relayActiveHigh;
-    hal.digitalWrite(PIN_RELAY_STANDBY, active ? (activeHigh ? HIGH : LOW) : (activeHigh ? LOW : HIGH));
+    writeRelayOutput(PIN_RELAY_STANDBY, active && !errorHandler.hasCriticalError());
 #endif
 }
 
@@ -2025,7 +2045,6 @@ bool MotorController::beginRelayTest() {
         return false;
     }
 
-    restoreSweepTuning();
     clearMotionState();
     forceDriveOutputsOff();
     _relayTestMode = true;
@@ -2045,6 +2064,7 @@ void MotorController::setRelayTestStage(uint8_t stage) {
     uint8_t count = getRelayTestStageCount();
     if (count == 0) return;
     if (stage >= count) stage = count - 1;
+    if (errorHandler.hasCriticalError()) stage = 0;
     _relayTestStage = stage;
 
     // Start each test stage from all relays off, then energize exactly one output so wiring can be checked safely.
@@ -2109,6 +2129,7 @@ float MotorController::getMotionProgress() {
     uint32_t now = hal.getMillis();
 
     if (_state == STATE_STARTING) {
+        if (_waitingForPowerStage) return 0.0f;
         float duration = settings.getCurrentSpeedSettings().softStartDuration * 1000.0;
         if (duration <= 0.0) return 1.0;
         float progress = (float)(now - _stateStartTime) / duration;
@@ -2137,20 +2158,20 @@ float MotorController::getMotionProgress() {
     return 0.0;
 }
 
-void MotorController::restoreSweepTuning() {
-    if (!_sweepHasOriginalTuning) return;
-
-    SpeedSettings& originalSpeed = settings.get().speeds[(uint8_t)_sweepOriginalSpeedMode];
-    for (int i = 0; i < 4; i++) {
-        originalSpeed.phaseOffset[i] = _sweepOriginalPhaseOffset[i];
-        originalSpeed.channelAmplitude[i] = _sweepOriginalChannelAmplitude[i];
+void MotorController::applySweepValue(SpeedSettings& tune) const {
+    if (_sweepParameter == SWEEP_SYMMETRIC_PHASE) {
+        if (settings.get().motorTopology == MOTOR_TOPOLOGY_TWIN_PHASE_SYNCHRONOUS && settings.get().phaseMode >= PHASE_3) {
+            tune.phaseOffset[0] = 0.0f;
+            tune.phaseOffset[1] = _sweepCurrentValue * 2.0f;
+            tune.phaseOffset[2] = _sweepCurrentValue + 180.0f;
+        } else {
+            for (uint8_t i = 1; i < settings.get().phaseMode; i++) tune.phaseOffset[i] = _sweepCurrentValue * i;
+        }
+    } else if (_sweepParameter <= SWEEP_PHASE_D) {
+        tune.phaseOffset[_sweepParameter - SWEEP_PHASE_A] = _sweepCurrentValue;
+    } else {
+        tune.channelAmplitude[_sweepParameter - SWEEP_GAIN_A] = (uint8_t)constrain(lroundf(_sweepCurrentValue), 50L, 150L);
     }
-
-    if (_currentSpeedMode == _sweepOriginalSpeedMode) {
-        waveform.updateSettings(_targetFreq, originalSpeed, settings.get().phaseMode);
-    }
-
-    _sweepHasOriginalTuning = false;
 }
 
 const char* MotorController::getOutputSweepParameterName() const {

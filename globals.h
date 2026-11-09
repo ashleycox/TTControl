@@ -9,6 +9,7 @@
 #ifndef GLOBALS_H
 #define GLOBALS_H
 
+#include <atomic>
 #include "types.h"
 #include "display.h"
 
@@ -41,6 +42,6 @@ extern volatile float currentPitchPercent;
 extern bool safeModeActive;
 
 // Core 1 waits on this so waveform setup cannot run before settings and shared objects exist.
-extern volatile bool systemInitialized;
+extern std::atomic<bool> systemInitialized;
 
 #endif // GLOBALS_H

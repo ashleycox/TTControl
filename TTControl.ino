@@ -46,30 +46,47 @@ volatile MotorState currentMotorState = STATE_STANDBY;
 volatile float currentFrequency = 50.0;
 volatile float currentPitchPercent = 0.0;
 
-// Core 1 refreshes this each waveform loop. Core 0 uses it both for watchdog gating and for detecting a waveform task that has stopped servicing buffers.
-volatile uint32_t core1HeartbeatMs = 0;
-
-// Fault reporting is one-shot so a stalled waveform path does not spam the persistent error log while the watchdog is already being withheld.
+// Core 0 samples the heartbeat and buffer timestamp before reading its clock.
+static std::atomic<uint32_t> core1HeartbeatMs{0};
+static uint32_t waveformStartupMs = 0;
 static bool waveformHealthFaultReported = false;
+static bool waveformReadyReported = false;
 static bool settingsBootConfirmed = false;
+static uint32_t lastBootConfirmationAttemptMs = 0;
 static const uint32_t WAVEFORM_CORE_STALL_MS = 1000;
 static const uint32_t WAVEFORM_BUFFER_STALL_MS = 250;
 
-static void checkWaveformHealth(uint32_t now) {
+static void serviceWatchdog() {
     if (waveformHealthFaultReported) return;
 
-    // A missing heartbeat means Core 1 has stopped running its loop entirely.
-    if (core1HeartbeatMs != 0 && now - core1HeartbeatMs > WAVEFORM_CORE_STALL_MS) {
+    const uint32_t heartbeat = core1HeartbeatMs.load(std::memory_order_relaxed);
+    const uint32_t lastFill = waveform.getLastBufferFillMs();
+    const uint32_t now = hal.getMillis();
+    const uint32_t coreAge = now - (heartbeat ? heartbeat : waveformStartupMs);
+    const uint32_t fillAge = now - (lastFill ? lastFill : waveformStartupMs);
+
+    const char* fault = nullptr;
+    if (coreAge >= WAVEFORM_CORE_STALL_MS) {
+        fault = "Waveform core heartbeat stalled";
+    } else if (fillAge >= WAVEFORM_BUFFER_STALL_MS) {
+        fault = "Waveform DMA buffer service stalled";
+    }
+    if (fault) {
         waveformHealthFaultReported = true;
-        errorHandler.report(ERR_WAVEFORM_HEALTH, "Waveform core heartbeat stalled", true);
+        errorHandler.report(ERR_WAVEFORM_HEALTH, fault, true);
         return;
     }
+    if (!heartbeat || !lastFill) return;
 
-    // A fresh heartbeat with an old fill timestamp points to the buffer service path rather than the core scheduler itself.
-    uint32_t lastFillMs = waveform.getLastBufferFillMs();
-    if (lastFillMs != 0 && now - lastFillMs > WAVEFORM_BUFFER_STALL_MS) {
-        waveformHealthFaultReported = true;
-        errorHandler.report(ERR_WAVEFORM_HEALTH, "Waveform DMA buffer service stalled", true);
+    hal.watchdogFeed();
+    if (SERIAL_MONITOR_ENABLE && !waveformReadyReported) {
+        waveformReadyReported = true;
+        Serial.println("Core 1 Setup Complete");
+    }
+    if (!safeModeActive && !settingsBootConfirmed &&
+            (lastBootConfirmationAttemptMs == 0 || now - lastBootConfirmationAttemptMs >= 1000)) {
+        lastBootConfirmationAttemptMs = now;
+        settingsBootConfirmed = settings.markBootSuccessful();
     }
 }
 
@@ -140,24 +157,21 @@ void setup() {
     
     if (SERIAL_MONITOR_ENABLE) Serial.println("Core 0 Setup Complete");
     
-    /*
-     * Enable Watchdog Timer (2000ms timeout)
-     * Must be fed in both loop() and loop1()
-     */
+    // Core 0 feeds the watchdog once Core 1 and DMA have started servicing buffers.
+    waveformStartupMs = hal.getMillis();
     hal.watchdogEnable(2000);
-    
-    // Signal Core 1 to proceed with its setup
-    systemInitialized = true;
+    systemInitialized.store(true, std::memory_order_release);
 }
 
 void loop() {
     systemMonitor.beginCore0Loop();
+    serviceWatchdog();
 
     // Keep each subsystem non-blocking. This loop owns all user-facing work and must leave regular time for motor state transitions and network polling.
-    ui.update();
-    powerStage.update();
-    motor.update();
     ampMonitor.update();
+    powerStage.update();
+    ui.update();
+    motor.update();
     
     if (SERIAL_MONITOR_ENABLE) {
         handleSerialCommands();
@@ -168,23 +182,6 @@ void loop() {
     systemMonitor.update();
     ui.render();
     systemMonitor.endCore0Loop();
-    
-    // Feed the watchdog only after waveform generation has proved it is alive. If Core 1 or DMA service stalls, the watchdog reset is the safest outcome.
-    uint32_t now = hal.getMillis();
-    checkWaveformHealth(now);
-    uint32_t core1Age = now - core1HeartbeatMs;
-    if (core1HeartbeatMs != 0 && core1Age < 1000) {
-        /*
-         * The boot marker is delayed until a waveform buffer has actually been
-         * filled, so fallback logic can distinguish a real boot from a crash
-         * during early initialization.
-         */
-        if (!safeModeActive && !settingsBootConfirmed && waveform.getLastBufferFillMs() != 0) {
-            settings.markBootSuccessful();
-            settingsBootConfirmed = true;
-        }
-        hal.watchdogFeed();
-    }
 }
 
 /*
@@ -193,19 +190,18 @@ void loop() {
  */
 void setup1() {
     // Wait for Core 0 to initialize shared resources (Settings, etc.)
-    while (!systemInitialized) {
+    while (!systemInitialized.load(std::memory_order_acquire)) {
         delay(1);
     }
     
     // Core 1 owns timing-sensitive PWM/DMA state. No display, filesystem, or serial command work should be added below this point.
     waveform.begin();
-    core1HeartbeatMs = hal.getMillis();
-    
-    if (SERIAL_MONITOR_ENABLE) Serial.println("Core 1 Setup Complete");
+    core1HeartbeatMs.store(hal.getMillis(), std::memory_order_relaxed);
+
 }
 
 void loop1() {
     // High-priority waveform loop. WaveformGenerator decides whether a DMA buffer needs service; this wrapper only records liveness for Core 0.
     waveform.update();
-    core1HeartbeatMs = hal.getMillis();
+    core1HeartbeatMs.store(hal.getMillis(), std::memory_order_relaxed);
 }

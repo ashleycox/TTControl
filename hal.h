@@ -38,6 +38,7 @@ public:
     
     // --- GPIO Control ---
     void setPinMode(int pin, int mode);
+    void configureOutput(int pin, bool high);
     void digitalWrite(int pin, int value);
     int digitalRead(int pin);
     

@@ -17,7 +17,22 @@
 
 extern "C" {
 #include <pico/stdlib.h>
+#include <hardware/sync.h>
 }
+
+#if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_3PWM_BRIDGE
+namespace {
+// Core 0 owns stage transitions. Serialize GPIO changes with its fault ISR.
+class FaultInterruptGuard {
+public:
+    FaultInterruptGuard() : _saved(save_and_disable_interrupts()) {}
+    ~FaultInterruptGuard() { restore_interrupts(_saved); }
+
+private:
+    uint32_t _saved;
+};
+}
+#endif
 
 PowerStage powerStage;
 static PowerStage* powerStageInstance = nullptr;
@@ -27,8 +42,8 @@ PowerStage::PowerStage() {
     _enablePending = false;
     _faultLatched = false;
     _faultReportPending = false;
-    _enableRequestMs = 0;
-    _enableRequestBufferCount = 0;
+    _sharedEnableReleased = false;
+    _enableRequestDmaCount = 0;
     _state = POWER_STAGE_DISABLED;
     _faultOriginState = POWER_STAGE_DISABLED;
     _phaseEnableMask = 0;
@@ -40,41 +55,33 @@ PowerStage::PowerStage() {
 
 void PowerStage::begin() {
 #if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_3PWM_BRIDGE
-    // Establish the hardware-off level before configuring any fault input or allowing Core 1 to start PWM.
+    // Establish each hardware-off level without briefly driving its inverse.
 #if POWER_STAGE_SHARED_ENABLE
-    hal.setPinMode(PIN_POWER_STAGE_ENABLE, OUTPUT);
-    writeEnable(false);
+    hal.configureOutput(PIN_POWER_STAGE_ENABLE, !POWER_STAGE_ENABLE_ACTIVE_HIGH);
 #endif
 #if POWER_STAGE_PHASE_ENABLES
-    hal.setPinMode(PIN_POWER_STAGE_PHASE_ENABLE_A, OUTPUT);
-    hal.setPinMode(PIN_POWER_STAGE_PHASE_ENABLE_B, OUTPUT);
-    hal.setPinMode(PIN_POWER_STAGE_PHASE_ENABLE_C, OUTPUT);
-    writePhaseEnables(false);
+    hal.configureOutput(PIN_POWER_STAGE_PHASE_ENABLE_A, !POWER_STAGE_PHASE_ENABLE_ACTIVE_HIGH);
+    hal.configureOutput(PIN_POWER_STAGE_PHASE_ENABLE_B, !POWER_STAGE_PHASE_ENABLE_ACTIVE_HIGH);
+    hal.configureOutput(PIN_POWER_STAGE_PHASE_ENABLE_C, !POWER_STAGE_PHASE_ENABLE_ACTIVE_HIGH);
 #endif
 #if POWER_STAGE_SLEEP_ENABLE
-    hal.setPinMode(PIN_POWER_STAGE_SLEEP, OUTPUT);
-    writeSleep(false);
+    hal.configureOutput(PIN_POWER_STAGE_SLEEP, !POWER_STAGE_SLEEP_ACTIVE_HIGH);
 #endif
 #if POWER_STAGE_RESET_ENABLE
-    hal.setPinMode(PIN_POWER_STAGE_RESET, OUTPUT);
-    writeReset(true);
+    hal.configureOutput(PIN_POWER_STAGE_RESET, POWER_STAGE_RESET_ACTIVE_HIGH);
 #endif
 #if POWER_STAGE_FAULT_ENABLE
+    FaultInterruptGuard guard;
 #if POWER_STAGE_ENABLE_FAULT_SHARED_OPEN_DRAIN
-    hal.setPinMode(PIN_POWER_STAGE_ENABLE, OUTPUT);
-    hal.digitalWrite(PIN_POWER_STAGE_ENABLE, LOW);
+    int faultPin = PIN_POWER_STAGE_ENABLE;
 #else
-    hal.setPinMode(PIN_POWER_STAGE_FAULT, INPUT_PULLUP);
+    int faultPin = PIN_POWER_STAGE_FAULT;
+    hal.setPinMode(faultPin, POWER_STAGE_FAULT_ACTIVE_LOW ? INPUT_PULLUP : INPUT_PULLDOWN);
 #endif
-    if (faultInputActive()) {
-        _faultLatched = true;
-        _faultReportPending = true;
-    }
-    attachInterrupt(digitalPinToInterrupt(POWER_STAGE_ENABLE_FAULT_SHARED_OPEN_DRAIN ? PIN_POWER_STAGE_ENABLE : PIN_POWER_STAGE_FAULT), PowerStage::faultInterruptHandler,
+    attachInterrupt(digitalPinToInterrupt(faultPin), PowerStage::faultInterruptHandler,
         POWER_STAGE_FAULT_ACTIVE_LOW ? FALLING : RISING);
+    if (faultInputActive()) disableFromInterrupt();
 #endif
-    _enabled = false;
-    _state = _faultLatched ? POWER_STAGE_FAULT_LATCHED : POWER_STAGE_DISABLED;
 #else
     _enabled = false;
 #endif
@@ -96,52 +103,69 @@ void PowerStage::update() {
         return;
     }
 
-    if (!_enablePending || _faultLatched || faultInputActive()) return;
+    FaultInterruptGuard guard;
     uint32_t now = hal.getMillis();
-    if (_state == POWER_STAGE_RESET_ASSERTED && (int32_t)(now - _stateDeadlineMs) >= 0) {
-        writeReset(false);
+#if POWER_STAGE_ENABLE_FAULT_SHARED_OPEN_DRAIN
+    // The pulled-up line needs time to settle after the controller releases it.
+    if (_sharedEnableReleased && _enablePending && (int32_t)(now - _stateDeadlineMs) < 0) return;
+#endif
+    if (!_faultLatched && faultInputActive()) {
+        disableFromInterrupt();
+        return;
+    }
+    if (!_enablePending || _faultLatched) return;
+
+    if (_state == POWER_STAGE_WAITING_NEUTRAL) {
+        // Sleep may be the sole hardware interlock. Keep every path off until
+        // both PWM slices have actually transmitted complete neutral buffers.
+        if (waveform.getDmaIrqCount() - _enableRequestDmaCount < POWER_STAGE_NEUTRAL_BUFFER_COUNT ||
+            waveform.getNeutralBufferCount() < POWER_STAGE_NEUTRAL_BUFFER_COUNT) return;
+#if POWER_STAGE_RESET_ENABLE
+        _state = POWER_STAGE_RESET_ASSERTED;
+        _stateDeadlineMs = now + POWER_STAGE_RESET_PULSE_MS;
+#else
         enterWakeSequence();
-    } else if (_state == POWER_STAGE_WAKING && (int32_t)(now - _stateDeadlineMs) >= 0) {
-        _state = POWER_STAGE_WAITING_NEUTRAL;
-    } else if (_state == POWER_STAGE_WAITING_NEUTRAL &&
-               waveform.getBufferFillCount() - _enableRequestBufferCount >= POWER_STAGE_NEUTRAL_BUFFER_COUNT) {
-        writePhaseEnables(true);
-        _state = POWER_STAGE_PHASE_ENABLING;
-        _stateDeadlineMs = now + POWER_STAGE_PHASE_ENABLE_DELAY_MS;
-    } else if (_state == POWER_STAGE_PHASE_ENABLING && (int32_t)(now - _stateDeadlineMs) >= 0) {
-        writeEnable(true);
-        if (faultInputActive()) {
-            disableFromInterrupt();
-            return;
+#endif
+    } else if ((int32_t)(now - _stateDeadlineMs) >= 0) {
+        if (_state == POWER_STAGE_RESET_ASSERTED) {
+            writeReset(false);
+            enterWakeSequence();
+        } else if (_state == POWER_STAGE_WAKING) {
+            writePhaseEnables(true);
+            _state = POWER_STAGE_PHASE_ENABLING;
+            _stateDeadlineMs = now + POWER_STAGE_PHASE_ENABLE_DELAY_MS;
+        } else if (_state == POWER_STAGE_PHASE_ENABLING) {
+#if POWER_STAGE_ENABLE_FAULT_SHARED_OPEN_DRAIN
+            if (!_sharedEnableReleased) {
+                writeEnable(true);
+                _stateDeadlineMs = now + 1;
+                return;
+            }
+#else
+            writeEnable(true);
+#endif
+            _enabled = true;
+            _enablePending = false;
+            _state = POWER_STAGE_READY;
+            _metrics.successfulEnables++;
         }
-        _enabled = true;
-        _enablePending = false;
-        _state = POWER_STAGE_READY;
-        _metrics.successfulEnables++;
     }
 #endif
 }
 
 bool PowerStage::requestEnable() {
 #if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_3PWM_BRIDGE
-    if (_faultLatched || faultInputActive()) {
-        disable();
+    FaultInterruptGuard guard;
+    if (_faultLatched) return false;
+    if (faultInputActive()) {
+        disableFromInterrupt();
         return false;
     }
     _metrics.enableAttempts++;
-    writeEnable(false);
-    writePhaseEnables(false);
     _enabled = false;
     _enablePending = true;
-    _enableRequestMs = hal.getMillis();
-    _enableRequestBufferCount = waveform.getBufferFillCount();
-#if POWER_STAGE_RESET_ENABLE
-    writeReset(true);
-    _state = POWER_STAGE_RESET_ASSERTED;
-    _stateDeadlineMs = _enableRequestMs + POWER_STAGE_RESET_PULSE_MS;
-#else
-    enterWakeSequence();
-#endif
+    _enableRequestDmaCount = waveform.getDmaIrqCount();
+    _state = POWER_STAGE_WAITING_NEUTRAL;
     return true;
 #else
     _enabled = true;
@@ -150,25 +174,33 @@ bool PowerStage::requestEnable() {
 }
 
 void PowerStage::notifyRunning() {
+#if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_3PWM_BRIDGE
+    FaultInterruptGuard guard;
+#endif
     if (_enabled && (_state == POWER_STAGE_READY || _state == POWER_STAGE_PHASE_ENABLING)) _state = POWER_STAGE_RUNNING;
 }
 
 void PowerStage::notifyStopping() {
+#if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_3PWM_BRIDGE
+    FaultInterruptGuard guard;
+#endif
     if (_enabled) _state = POWER_STAGE_STOPPING;
 }
 
 void PowerStage::refreshPhaseEnables() {
 #if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_3PWM_BRIDGE && POWER_STAGE_PHASE_ENABLES
+    FaultInterruptGuard guard;
     // Reductions are safe immediately. Additions wait for the next start so neutral-buffer confirmation precedes hardware enable.
     if (!_faultLatched && (_enabled || _state == POWER_STAGE_PHASE_ENABLING)) {
         uint8_t desiredMask = configuredPhaseEnableMask();
-        if ((desiredMask & ~_phaseEnableMask) == 0) writePhaseEnables(true);
+        writePhaseEnableMask(desiredMask & _phaseEnableMask);
     }
 #endif
 }
 
 void PowerStage::disable() {
 #if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_3PWM_BRIDGE
+    FaultInterruptGuard guard;
     // Global disable leads the shutdown sequence; per-phase disable is a second independent barrier where available.
     _enabled = false;
     _enablePending = false;
@@ -200,8 +232,7 @@ bool PowerStage::faultInputActive() const {
 #if POWER_STAGE_ENABLE_FAULT_SHARED_OPEN_DRAIN
     // While disabled the controller itself holds the shared line low. It only
     // represents a driver fault after writeEnable(true) releases the line.
-    if (_state != POWER_STAGE_PHASE_ENABLING && _state != POWER_STAGE_READY &&
-        _state != POWER_STAGE_RUNNING && _state != POWER_STAGE_STOPPING) return false;
+    if (!_sharedEnableReleased) return false;
 #endif
     int faultPin = POWER_STAGE_ENABLE_FAULT_SHARED_OPEN_DRAIN ? PIN_POWER_STAGE_ENABLE : PIN_POWER_STAGE_FAULT;
     int level = hal.digitalRead(faultPin);
@@ -227,12 +258,18 @@ const char* PowerStage::stateName() const {
     return value < sizeof(names) / sizeof(names[0]) ? names[value] : "Unknown";
 }
 
-PowerStageMetrics PowerStage::metrics() const { return _metrics; }
+PowerStageMetrics PowerStage::metrics() const {
+#if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_3PWM_BRIDGE
+    FaultInterruptGuard guard;
+#endif
+    return _metrics;
+}
 PowerStageFaultSnapshot PowerStage::faultSnapshot() const { return _faultSnapshot; }
 
 void PowerStage::writeEnable(bool active) {
 #if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_3PWM_BRIDGE && POWER_STAGE_SHARED_ENABLE
 #if POWER_STAGE_ENABLE_FAULT_SHARED_OPEN_DRAIN
+    _sharedEnableReleased = active;
     if (active) {
         gpio_pull_up(PIN_POWER_STAGE_ENABLE);
         gpio_set_dir(PIN_POWER_STAGE_ENABLE, GPIO_IN);
@@ -275,14 +312,21 @@ void PowerStage::enterWakeSequence() {
 void PowerStage::writePhaseEnables(bool active) {
 #if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_3PWM_BRIDGE && POWER_STAGE_PHASE_ENABLES
     // The false path is used by the fault ISR and deliberately avoids reading settings.
-    uint8_t mask = active ? configuredPhaseEnableMask() : 0;
+    writePhaseEnableMask(active ? configuredPhaseEnableMask() : 0);
+#else
+    (void)active;
+#endif
+}
+
+void PowerStage::writePhaseEnableMask(uint8_t mask) {
+#if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_3PWM_BRIDGE && POWER_STAGE_PHASE_ENABLES
     bool activeHigh = POWER_STAGE_PHASE_ENABLE_ACTIVE_HIGH != 0;
     gpio_put(PIN_POWER_STAGE_PHASE_ENABLE_A, ((mask & 0x01u) != 0) == activeHigh);
     gpio_put(PIN_POWER_STAGE_PHASE_ENABLE_B, ((mask & 0x02u) != 0) == activeHigh);
     gpio_put(PIN_POWER_STAGE_PHASE_ENABLE_C, ((mask & 0x04u) != 0) == activeHigh);
     _phaseEnableMask = mask;
 #else
-    (void)active;
+    (void)mask;
 #endif
 }
 
@@ -302,8 +346,9 @@ uint8_t PowerStage::configuredPhaseEnableMask() const {
 void PowerStage::disableFromInterrupt() {
 #if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_3PWM_BRIDGE
 #if POWER_STAGE_ENABLE_FAULT_SHARED_OPEN_DRAIN
-    if (!_enabled && !_enablePending) return; // Controller deliberately asserted the shared line.
+    if (!_sharedEnableReleased) return; // Controller deliberately asserted the shared line.
 #endif
+    if (_faultLatched) return;
     _faultOriginState = _state;
     _enabled = false;
     _enablePending = false;

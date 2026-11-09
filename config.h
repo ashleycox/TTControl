@@ -712,6 +712,9 @@
 #if POWER_STAGE_ENABLE_FAULT_SHARED_OPEN_DRAIN && (!POWER_STAGE_SHARED_ENABLE || !POWER_STAGE_FAULT_ENABLE)
 #error "Shared open-drain enable/fault requires shared enable and fault support."
 #endif
+#if POWER_STAGE_ENABLE_FAULT_SHARED_OPEN_DRAIN && (!POWER_STAGE_ENABLE_ACTIVE_HIGH || !POWER_STAGE_FAULT_ACTIVE_LOW)
+#error "Shared open-drain enable/fault requires active-high enable and active-low fault."
+#endif
 
 static_assert(MIN_OUTPUT_FREQUENCY_HZ > 0.0f, "Minimum output frequency must be positive.");
 static_assert(MAX_OUTPUT_FREQUENCY_HZ > MIN_OUTPUT_FREQUENCY_HZ, "Maximum output frequency must exceed minimum output frequency.");

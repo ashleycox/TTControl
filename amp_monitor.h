@@ -29,7 +29,7 @@ public:
     bool isShutdown() const { return _shutdown; }
 
 private:
-    // Sampling is throttled because temperature and thermal OK do not require per-loop reads, and analog reads are slow enough to matter in Core 0.
+    // Throttle analog temperature reads. Check the digital interlock every loop.
     uint32_t _lastSampleMs;
     float _temperatureC;
     bool _thermalOk;

@@ -203,6 +203,7 @@ private:
     bool _isKicking;
     uint32_t _kickEndTime;
     bool _waitingForPowerStage;
+    uint32_t _startDmaIrqCount;
     
     // Amplitude Reduction
     uint32_t _ampReductionStartTime;
@@ -215,6 +216,7 @@ private:
     float _activeBrakeDurationMs;
     float _activeBrakePulseGapMs;
     float _activeBrakeStartFreq;
+    float _activeBrakeStartAmplitude;
     float _activeBrakeStopFreq;
     float _activeSoftStopCutoff;
     bool _activeBrakeMuteOnComplete;
@@ -246,6 +248,7 @@ private:
 
     // Closed-loop speed correction. These fields track both the requested target and the slowly slewed target so pitch changes do not shock the controller.
     bool _closedLoopActive;
+    bool _closedLoopHasEngaged;
     float _closedLoopTargetRpm;
     float _closedLoopRequestedTargetRpm;
     float _closedLoopRampTargetRpm;
@@ -322,10 +325,6 @@ private:
     float _sweepSpeed;
     float _sweepCurrentValue;
     uint32_t _sweepStartMs;
-    float _sweepOriginalPhaseOffset[4];
-    uint8_t _sweepOriginalChannelAmplitude[4];
-    SpeedMode _sweepOriginalSpeedMode;
-    bool _sweepHasOriginalTuning;
     
     /*
      * Deferred Settings Save
@@ -335,7 +334,7 @@ private:
     bool _settingsDirty;
     uint32_t _lastSettingsChange;
 
-    void restoreSweepTuning();
+    void applySweepValue(SpeedSettings& tune) const;
     void setCommandedFrequency(float frequency);
 };
 

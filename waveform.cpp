@@ -11,6 +11,7 @@
 #include "system_monitor.h"
 #include "settings.h"
 #include <math.h>
+#include <hardware/sync.h>
 
 // Global pointer for ISR access. Only one WaveformGenerator exists in this sketch, so a static thunk is simpler than passing context through the IRQ API.
 static WaveformGenerator* _waveformInstance = nullptr;
@@ -69,14 +70,19 @@ WaveformGenerator::WaveformGenerator() {
     // Number of top accumulator bits used as the LUT index.
     _lutShift = 32 - (int)log2(_lutSize);
     
-    _currentBufferIndex = 0;
+    _dmaBufferIndex[0] = 0;
+    _dmaBufferIndex[1] = 1;
+    _renderBufferIndex = 2;
+    _dmaBufferNeutral[0] = false;
+    _dmaBufferNeutral[1] = false;
     _lastBufferFillMs = 0;
     _bufferFillCount = 0;
     _dmaIrqCount = 0;
     _dmaRearmCount = 0;
     _dmaDesyncCount = 0;
-    _slice1RearmPending[0] = false;
-    _slice1RearmPending[1] = false;
+    _neutralBufferCount = 0;
+    _completedDmaChannels = 0;
+    _lastServicedDmaIrqCount = 0;
     _dmaStarted = false;
 }
 
@@ -86,12 +92,14 @@ void WaveformGenerator::begin() {
     setupDMA();
     
     // Pre-fill both ping-pong buffers before DMA starts so PWM never reads uninitialized sample memory.
-    fillBuffer(0);
-    fillBuffer(1);
-    
-    // Arm both slices together. Chaining keeps the paired ping-pong channels running after this point.
+    _dmaBufferNeutral[0] = fillBuffer(0);
+    _dmaBufferNeutral[1] = fillBuffer(1);
+
+    // Arm DMA before starting both PWM counters in one write. Preserve other
+    // slices, such as the TFT backlight configured by Core 0.
     dma_start_channel_mask((1u << _dmaChan0) | (1u << _dmaChan2));
-    _dmaStarted = true;
+    hw_set_bits(&pwm_hw->en, (1u << _pwmSlice0) | (1u << _pwmSlice1));
+    __atomic_store_n(&_dmaStarted, true, __ATOMIC_RELEASE);
 }
 
 void WaveformGenerator::setupPWM() {
@@ -127,17 +135,19 @@ void WaveformGenerator::setupPWM() {
     if (clockDivider > 255.0f) clockDivider = 255.0f;
     pwm_config_set_wrap(&config, PWM_WRAP_VALUE);
     pwm_config_set_clkdiv(&config, clockDivider);
-    _sampleRateHz = ((float)clock_get_hz(clk_sys) / clockDivider) / ((float)PWM_WRAP_VALUE + 1.0f);
-    if (!isfinite(_sampleRateHz) || _sampleRateHz <= 0.0f) {
-        _sampleRateHz = FALLBACK_SAMPLE_RATE_HZ;
-    }
+    // Use the quantised 8.4 divider programmed into the hardware.
+    float actualDivider = (float)config.div / 16.0f;
+    lockState();
+    _sampleRateHz = ((float)clock_get_hz(clk_sys) / actualDivider) / ((float)PWM_WRAP_VALUE + 1.0f);
+    _activeState->phaseInc = frequencyToPhaseIncrement(_activeState->frequency);
+    _pendingState->phaseInc = frequencyToPhaseIncrement(_pendingState->frequency);
+    unlockState();
     
     // Configure both carrier slices while stopped, then align their counters before enabling them in one register write.
     pwm_init(_pwmSlice0, &config, false);
     pwm_init(_pwmSlice1, &config, false);
     pwm_set_counter(_pwmSlice0, 0);
     pwm_set_counter(_pwmSlice1, 0);
-    pwm_set_mask_enabled((1u << _pwmSlice0) | (1u << _pwmSlice1));
 }
 
 void WaveformGenerator::setupDMA() {
@@ -151,6 +161,7 @@ void WaveformGenerator::setupDMA() {
     dma_channel_config c0 = dma_channel_get_default_config(_dmaChan0);
     channel_config_set_transfer_data_size(&c0, DMA_SIZE_32);
     channel_config_set_read_increment(&c0, true);
+    channel_config_set_ring(&c0, false, DMA_BUFFER_ADDRESS_BITS);
     channel_config_set_write_increment(&c0, false);
     channel_config_set_dreq(&c0, DREQ_PWM_WRAP0 + _pwmSlice0); // Pace by PWM wrap
     channel_config_set_chain_to(&c0, _dmaChan1); // Chain to Chan 1
@@ -166,6 +177,7 @@ void WaveformGenerator::setupDMA() {
     dma_channel_config c1 = dma_channel_get_default_config(_dmaChan1);
     channel_config_set_transfer_data_size(&c1, DMA_SIZE_32);
     channel_config_set_read_increment(&c1, true);
+    channel_config_set_ring(&c1, false, DMA_BUFFER_ADDRESS_BITS);
     channel_config_set_write_increment(&c1, false);
     channel_config_set_dreq(&c1, DREQ_PWM_WRAP0 + _pwmSlice0);
     channel_config_set_chain_to(&c1, _dmaChan0); // Chain back to Chan 0
@@ -182,6 +194,7 @@ void WaveformGenerator::setupDMA() {
     dma_channel_config c2 = dma_channel_get_default_config(_dmaChan2);
     channel_config_set_transfer_data_size(&c2, DMA_SIZE_32);
     channel_config_set_read_increment(&c2, true);
+    channel_config_set_ring(&c2, false, DMA_BUFFER_ADDRESS_BITS);
     channel_config_set_write_increment(&c2, false);
     channel_config_set_dreq(&c2, DREQ_PWM_WRAP0 + _pwmSlice1);
     channel_config_set_chain_to(&c2, _dmaChan3);
@@ -197,6 +210,7 @@ void WaveformGenerator::setupDMA() {
     dma_channel_config c3 = dma_channel_get_default_config(_dmaChan3);
     channel_config_set_transfer_data_size(&c3, DMA_SIZE_32);
     channel_config_set_read_increment(&c3, true);
+    channel_config_set_ring(&c3, false, DMA_BUFFER_ADDRESS_BITS);
     channel_config_set_write_increment(&c3, false);
     channel_config_set_dreq(&c3, DREQ_PWM_WRAP0 + _pwmSlice1);
     channel_config_set_chain_to(&c3, _dmaChan2);
@@ -209,140 +223,119 @@ void WaveformGenerator::setupDMA() {
         false
     );
     
-    /*
-     * Slice 0 and slice 1 run in lockstep from the same PWM settings, so slice 0
-     * interrupts are enough to know which buffer in both slices is free.
-     */
-    dma_channel_set_irq0_enabled(_dmaChan0, true);
-    dma_channel_set_irq0_enabled(_dmaChan1, true);
-    
-    irq_set_exclusive_handler(DMA_IRQ_0, WaveformGenerator::dmaInterruptHandler);
-    irq_set_enabled(DMA_IRQ_0, true);
+    // Dedicated DMA IRQ line keeps waveform interrupts on Core 1 and avoids
+    // sharing DMA_IRQ_0 with Core 0's SPI/I2C libraries.
+    dma_channel_set_irq1_enabled(_dmaChan0, true);
+    dma_channel_set_irq1_enabled(_dmaChan1, true);
+    dma_channel_set_irq1_enabled(_dmaChan2, true);
+    dma_channel_set_irq1_enabled(_dmaChan3, true);
+
+    irq_add_shared_handler(DMA_IRQ_1, WaveformGenerator::dmaInterruptHandler, PICO_SHARED_IRQ_HANDLER_DEFAULT_ORDER_PRIORITY);
+    irq_set_enabled(DMA_IRQ_1, true);
 }
 
 void __not_in_flash_func(WaveformGenerator::dmaInterruptHandler)() {
-    if (_waveformInstance) {
-        // Check which channel triggered
-        if (dma_hw->ints0 & (1u << _waveformInstance->_dmaChan0)) {
-            dma_hw->ints0 = (1u << _waveformInstance->_dmaChan0); // Clear IRQ
-            
-            /*
-             * Chan 0 (and Chan 2) finished. Chan 1 (and Chan 3) are now running.
-             * Reset read addresses for Chan 0 and Chan 2 so they are ready when chained back.
-             */
-            _waveformInstance->_dmaIrqCount++;
-            bool pairedBusy = dma_channel_is_busy(_waveformInstance->_dmaChan2);
-            if (pairedBusy) {
-                _waveformInstance->_dmaDesyncCount++;
-                _waveformInstance->_slice1RearmPending[0] = true;
-            } else {
-                _waveformInstance->rearmDmaChannel(_waveformInstance->_dmaChan2, _waveformInstance->_dmaBufferSlice1[0]);
-                _waveformInstance->_slice1RearmPending[0] = false;
-            }
-            _waveformInstance->rearmDmaChannel(_waveformInstance->_dmaChan0, _waveformInstance->_dmaBufferSlice0[0]);
-            
-            // Signal that Buffer 0 is free to be refilled
-            _waveformInstance->_currentBufferIndex = 0; 
-        }
-        if (dma_hw->ints0 & (1u << _waveformInstance->_dmaChan1)) {
-            dma_hw->ints0 = (1u << _waveformInstance->_dmaChan1); // Clear IRQ
-            
-            /*
-             * Chan 1 (and Chan 3) finished. Chan 0 (and Chan 2) are now running.
-             * Reset read addresses for Chan 1 and Chan 3.
-             */
-            _waveformInstance->_dmaIrqCount++;
-            bool pairedBusy = dma_channel_is_busy(_waveformInstance->_dmaChan3);
-            if (pairedBusy) {
-                _waveformInstance->_dmaDesyncCount++;
-                _waveformInstance->_slice1RearmPending[1] = true;
-            } else {
-                _waveformInstance->rearmDmaChannel(_waveformInstance->_dmaChan3, _waveformInstance->_dmaBufferSlice1[1]);
-                _waveformInstance->_slice1RearmPending[1] = false;
-            }
-            _waveformInstance->rearmDmaChannel(_waveformInstance->_dmaChan1, _waveformInstance->_dmaBufferSlice0[1]);
-            
-            // Signal that Buffer 1 is free to be refilled
-            _waveformInstance->_currentBufferIndex = 1;
+    WaveformGenerator& generator = *_waveformInstance;
+    uint32_t pingMask = (1u << generator._dmaChan0) | (1u << generator._dmaChan2);
+    uint32_t pongMask = (1u << generator._dmaChan1) | (1u << generator._dmaChan3);
+    uint32_t completed = dma_hw->ints1 & (pingMask | pongMask);
+    dma_hw->ints1 = completed;
+    generator._completedDmaChannels |= completed;
+
+    // Count a boundary only after both slices have completed the same buffer.
+    // If flash programming masked interrupts, both slots may have finished.
+    bool pingDone = (generator._completedDmaChannels & pingMask) == pingMask;
+    bool pongDone = (generator._completedDmaChannels & pongMask) == pongMask;
+    generator._completedDmaChannels &= ~((pingDone ? pingMask : 0u) | (pongDone ? pongMask : 0u));
+    uint32_t boundaries = (uint32_t)pingDone + (uint32_t)pongDone;
+    generator._dmaIrqCount += boundaries;
+    if (generator._dmaBufferNeutral[0] && generator._dmaBufferNeutral[1]) {
+        // Saturate so indefinitely idle output remains qualified across rollover.
+        uint32_t neutral = generator._neutralBufferCount;
+        if (neutral < POWER_STAGE_NEUTRAL_BUFFER_COUNT) {
+            __atomic_store_n(&generator._neutralBufferCount, neutral + boundaries, __ATOMIC_RELEASE);
         }
     }
+}
+
+bool __not_in_flash_func(WaveformGenerator::canPublishBuffer)(int activeChannel0, int activeChannel1) const {
+    // Leave at least four carrier wraps before either channel can chain.
+    // Publication is two peripheral writes with Core 1 interrupts masked.
+    return dma_channel_is_busy(activeChannel0) && dma_channel_is_busy(activeChannel1) &&
+           dma_hw->ch[activeChannel0].transfer_count > 4 &&
+           dma_hw->ch[activeChannel1].transfer_count > 4;
 }
 
 void __not_in_flash_func(WaveformGenerator::update)() {
-    /*
-     * Refill only the buffer not currently being read by DMA. The DMA IRQ also
-     * records the freed buffer, but the busy check is the final guard against
-     * overwriting active sample memory.
-     */
-    
-    bool chan0Busy = dma_channel_is_busy(_dmaChan0);
-    bool chan1Busy = dma_channel_is_busy(_dmaChan1);
-    bool chan2Busy = dma_channel_is_busy(_dmaChan2);
-    bool chan3Busy = dma_channel_is_busy(_dmaChan3);
+    uint32_t irqCount = _dmaIrqCount;
+    if (irqCount == _lastServicedDmaIrqCount) return;
 
-    // The two PWM slices complete on the same wrap, but DMA arbitration can let
-    // slice 0 raise its IRQ a few bus cycles before slice 1 becomes idle. Finish
-    // any deferred slice-1 re-arm here rather than leaving the ping-pong chain
-    // permanently exhausted after that harmless completion skew.
-    if (_slice1RearmPending[0] && !chan2Busy) {
-        rearmDmaChannel(_dmaChan2, _dmaBufferSlice1[0]);
-        _slice1RearmPending[0] = false;
-    }
-    if (_slice1RearmPending[1] && !chan3Busy) {
-        rearmDmaChannel(_dmaChan3, _dmaBufferSlice1[1]);
-        _slice1RearmPending[1] = false;
-    }
-    
-    static int lastFilledBuffer = -1;
-    static bool desyncRecorded = false;
-
-    bool slice0Ping = chan0Busy && !chan1Busy;
-    bool slice0Pong = chan1Busy && !chan0Busy;
-    bool slice1Ping = chan2Busy && !chan3Busy;
-    bool slice1Pong = chan3Busy && !chan2Busy;
-    bool inSync = (slice0Ping && slice1Ping) || (slice0Pong && slice1Pong);
-
-    if (!inSync) {
-        if (!desyncRecorded) {
-            _dmaDesyncCount++;
-            desyncRecorded = true;
-        }
+    int slot;
+    int activeChannel0;
+    int activeChannel1;
+    int freeChannel0;
+    int freeChannel1;
+    if (canPublishBuffer(_dmaChan0, _dmaChan2)) {
+        slot = 1;
+        activeChannel0 = _dmaChan0;
+        activeChannel1 = _dmaChan2;
+        freeChannel0 = _dmaChan1;
+        freeChannel1 = _dmaChan3;
+    } else if (canPublishBuffer(_dmaChan1, _dmaChan3)) {
+        slot = 0;
+        activeChannel0 = _dmaChan1;
+        activeChannel1 = _dmaChan3;
+        freeChannel0 = _dmaChan0;
+        freeChannel1 = _dmaChan2;
+    } else {
         return;
     }
-    desyncRecorded = false;
-    
-    if (slice0Ping && lastFilledBuffer != 1) {
-        // Chan 0 is reading Buffer 0, so Buffer 1 is free to fill
-        uint32_t startUs = time_us_32();
-        fillBuffer(1);
-        systemMonitor.recordCore1WorkMicros(time_us_32() - startUs);
-        lastFilledBuffer = 1;
+    _lastServicedDmaIrqCount = irqCount;
+    uint32_t startUs = time_us_32();
+    bool neutral = fillBuffer(_renderBufferIndex);
+
+    uint32_t irqState = save_and_disable_interrupts();
+    // A lockout or late fill may have crossed a boundary. Leave the old
+    // complete frame in place rather than writing either active DMA channel.
+    if (irqCount == _dmaIrqCount && canPublishBuffer(activeChannel0, activeChannel1)) {
+        dma_channel_set_read_addr(freeChannel0, _dmaBufferSlice0[_renderBufferIndex], false);
+        dma_channel_set_read_addr(freeChannel1, _dmaBufferSlice1[_renderBufferIndex], false);
+        _dmaBufferNeutral[slot] = neutral;
+        if (!neutral) __atomic_store_n(&_neutralBufferCount, 0, __ATOMIC_RELEASE);
+
+        uint8_t previousBuffer = _dmaBufferIndex[slot];
+        _dmaBufferIndex[slot] = _renderBufferIndex;
+        _renderBufferIndex = previousBuffer;
+        _dmaRearmCount += 2;
+        _bufferFillCount++;
+        _lastBufferFillMs = millis();
+    } else {
+        _dmaDesyncCount++;
     }
-    else if (slice0Pong && lastFilledBuffer != 0) {
-        // Chan 1 is reading Buffer 1, so Buffer 0 is free to fill
-        uint32_t startUs = time_us_32();
-        fillBuffer(0);
-        systemMonitor.recordCore1WorkMicros(time_us_32() - startUs);
-        lastFilledBuffer = 0;
-    }
+    restore_interrupts(irqState);
+    systemMonitor.recordCore1WorkMicros(time_us_32() - startUs);
 }
 
-void __not_in_flash_func(WaveformGenerator::fillBuffer)(int bufferIndex) {
-    _lastBufferFillMs = millis();
-    _bufferFillCount++;
-
+bool __not_in_flash_func(WaveformGenerator::fillBuffer)(int bufferIndex) {
     if (!enabledAtomic()) {
-        // Bridge inputs idle at neutral common-mode duty; the hardware enable remains the real safety interlock. Linear builds retain the legacy zero-duty idle.
+        // Bridge inputs idle at neutral common-mode duty; linear builds retain
+        // zero-duty idle. Discard filter memory so the next start is clean.
 #if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_3PWM_BRIDGE
         const uint32_t disabledSliceWord = (512u << 16) | 512u;
 #else
         const uint32_t disabledSliceWord = 0;
 #endif
+        for (int channel = 0; channel < 4; channel++) {
+            _lastSamples[channel] = 0;
+            _iirPrev[channel] = 0.0f;
+            for (float& tap : _firBuffer[channel]) tap = 0.0f;
+        }
+        _appliedTuningInitialized = false;
         for (int i = 0; i < DMA_BUFFER_SIZE; i++) {
             _dmaBufferSlice0[bufferIndex][i] = disabledSliceWord;
             _dmaBufferSlice1[bufferIndex][i] = disabledSliceWord;
         }
-        return;
+        return true;
     }
 
     // Apply a pending Core 0 settings update between buffers so every sample in the buffer uses one coherent state.
@@ -398,6 +391,7 @@ void __not_in_flash_func(WaveformGenerator::fillBuffer)(int bufferIndex) {
         _dmaBufferSlice0[bufferIndex][i] = ((uint32_t)valB << 16) | (uint32_t)valA;
         _dmaBufferSlice1[bufferIndex][i] = ((uint32_t)valD << 16) | (uint32_t)valC;
     }
+    return false;
 }
 
 void WaveformGenerator::generateLUT() {
@@ -489,10 +483,18 @@ void WaveformGenerator::updateSettings(float freq, const SpeedSettings& s, uint8
 }
 
 void WaveformGenerator::setEnabled(bool e) {
+#if OUTPUT_STAGE_TYPE == OUTPUT_STAGE_LINEAR_PWM
+    // Cut the motor pins even if Core 1 is stalled. The DMA rings and unrelated
+    // PWM slices keep running so a later normal start can use fresh idle data.
+    uint overrideLevel = e ? GPIO_OVERRIDE_NORMAL : GPIO_OVERRIDE_LOW;
+    gpio_set_outover(PIN_PWM_PHASE_A, overrideLevel);
+    gpio_set_outover(PIN_PWM_PHASE_B, overrideLevel);
+    gpio_set_outover(PIN_PWM_PHASE_C, overrideLevel);
+#if ENABLE_4_CHANNEL_SUPPORT
+    gpio_set_outover(PIN_PWM_PHASE_D, overrideLevel);
+#endif
+#endif
     storeEnabled(e);
-    if (!e) {
-        // Leave DMA/PWM running and let subsequent buffers go to zero. That keeps output shutdown deterministic without reconfiguring timing hardware.
-    }
 }
 
 int16_t WaveformGenerator::getSample(int channel) {
@@ -512,6 +514,10 @@ uint32_t WaveformGenerator::getDmaIrqCount() const {
     return _dmaIrqCount;
 }
 
+uint32_t WaveformGenerator::getNeutralBufferCount() const {
+    return __atomic_load_n(&_neutralBufferCount, __ATOMIC_ACQUIRE);
+}
+
 uint32_t WaveformGenerator::getDmaRearmCount() const {
     return _dmaRearmCount;
 }
@@ -521,13 +527,13 @@ uint32_t WaveformGenerator::getDmaDesyncCount() const {
 }
 
 float WaveformGenerator::getSampleRateHz() const {
-    return _sampleRateHz;
+    return __atomic_load_n(&_dmaStarted, __ATOMIC_ACQUIRE) ? _sampleRateHz : FALLBACK_SAMPLE_RATE_HZ;
 }
 
 bool WaveformGenerator::isDmaRunning() const {
-    return _dmaStarted &&
-           (dma_channel_is_busy(_dmaChan0) || dma_channel_is_busy(_dmaChan1) ||
-            dma_channel_is_busy(_dmaChan2) || dma_channel_is_busy(_dmaChan3));
+    return __atomic_load_n(&_dmaStarted, __ATOMIC_ACQUIRE) &&
+           (dma_channel_is_busy(_dmaChan0) || dma_channel_is_busy(_dmaChan1)) &&
+           (dma_channel_is_busy(_dmaChan2) || dma_channel_is_busy(_dmaChan3));
 }
 
 uint32_t WaveformGenerator::getClippingCount(int channel) const {
@@ -599,12 +605,6 @@ uint32_t WaveformGenerator::phaseOffsetToAccumulator(float degrees) const {
     double scaled = floor((normalized / 360.0) * DDS_ACCUMULATOR_SCALE);
     if (scaled < 0.0 || scaled >= DDS_ACCUMULATOR_SCALE) return 0;
     return (uint32_t)scaled;
-}
-
-void __not_in_flash_func(WaveformGenerator::rearmDmaChannel)(int channel, const uint32_t* readAddr) {
-    dma_channel_set_trans_count(channel, DMA_BUFFER_SIZE, false);
-    dma_channel_set_read_addr(channel, readAddr, false);
-    _dmaRearmCount++;
 }
 
 bool WaveformGenerator::enabledAtomic() const {

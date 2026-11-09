@@ -9,10 +9,8 @@
 #include "amp_monitor.h"
 #include "error_handler.h"
 #include "hal.h"
-#include "motor.h"
 #include "settings.h"
 
-extern MotorController motor;
 extern Settings settings;
 
 AmplifierMonitor ampMonitor;
@@ -30,33 +28,29 @@ void AmplifierMonitor::begin() {
     // THERM_OK is expected high during normal operation; the analog pin reads a TMP36-style voltage for warning/shutdown thresholds.
     hal.setPinMode(PIN_AMP_THERM_OK, INPUT_PULLDOWN);
     hal.setPinMode(PIN_AMP_TEMP, INPUT);
+    _lastSampleMs = hal.getMillis() - 500u;
+    update();
 #endif
 }
 
 void AmplifierMonitor::update() {
 #if AMP_MONITOR_ENABLE
-    uint32_t now = hal.getMillis();
-    if (now - _lastSampleMs < 500) return;
-    _lastSampleMs = now;
-
-    // Once a shutdown has happened, keep asserting emergency stop. Recovery is intentionally a reboot/settings action, not an automatic restart.
-    if (_shutdown) {
-        motor.emergencyStop();
+    if (_shutdown) return;
+    _thermalOk = hal.digitalRead(PIN_AMP_THERM_OK) == HIGH;
+    if (!_thermalOk) {
+        shutdownOutputs("Amp thermal cutout");
         return;
     }
 
-    _thermalOk = hal.digitalRead(PIN_AMP_THERM_OK) == HIGH;
+    uint32_t now = hal.getMillis();
+    if (now - _lastSampleMs < 500) return;
+    _lastSampleMs = now;
     _temperatureC = readTmp36C();
     float warnThresholdC = settings.get().ampTempWarnC;
     float shutdownThresholdC = settings.get().ampTempShutdownC;
     // Defend against malformed settings so warning and shutdown do not collapse to the same threshold.
     if (shutdownThresholdC < warnThresholdC + AMP_TEMP_MIN_SHUTDOWN_MARGIN_C) {
         shutdownThresholdC = warnThresholdC + AMP_TEMP_MIN_SHUTDOWN_MARGIN_C;
-    }
-
-    if (!_thermalOk) {
-        shutdownOutputs("Amp thermal cutout");
-        return;
     }
 
     if (_temperatureC >= shutdownThresholdC) {
@@ -86,7 +80,5 @@ void AmplifierMonitor::shutdownOutputs(const char* message) {
     if (_shutdown) return;
     _shutdown = true;
 
-    // Stop outputs immediately on the first sampled fault; later update() calls keep the emergency stop asserted.
-    motor.emergencyStop();
     errorHandler.report(ERR_AMP_THERMAL, message, true);
 }

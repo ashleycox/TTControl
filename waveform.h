@@ -68,6 +68,7 @@ public:
     uint32_t getLastBufferFillMs() const;
     uint32_t getBufferFillCount() const;
     uint32_t getDmaIrqCount() const;
+    uint32_t getNeutralBufferCount() const;
     uint32_t getDmaRearmCount() const;
     uint32_t getDmaDesyncCount() const;
     float getSampleRateHz() const;
@@ -126,15 +127,16 @@ private:
     
     // DMA / PWM State
     static const int DMA_BUFFER_SIZE = 256; // Number of samples per buffer
-    /*
-     * 2 Slices, 2 Buffers per slice (Ping-Pong), Buffer Size
-     * Slice 0 controls Phase A & B (GPIO 0, 1)
-     * Slice 1 controls Phase C & D (GPIO 2, 3)
-     * Buffer format: 32-bit words. Top 16 bits = Channel B/D, Bottom 16 bits = Channel A/C
-     */
-    uint32_t _dmaBufferSlice0[2][DMA_BUFFER_SIZE];
-    uint32_t _dmaBufferSlice1[2][DMA_BUFFER_SIZE];
-    
+    // Each channel loops within one aligned buffer. The third pair is rendered
+    // separately so a flash lockout cannot leave DMA reading a half-written frame.
+    static const int DMA_BUFFER_ADDRESS_BITS = 10;
+    static_assert(DMA_BUFFER_SIZE * sizeof(uint32_t) == (1u << DMA_BUFFER_ADDRESS_BITS));
+    alignas(1u << DMA_BUFFER_ADDRESS_BITS) uint32_t _dmaBufferSlice0[3][DMA_BUFFER_SIZE];
+    alignas(1u << DMA_BUFFER_ADDRESS_BITS) uint32_t _dmaBufferSlice1[3][DMA_BUFFER_SIZE];
+    uint8_t _dmaBufferIndex[2];
+    uint8_t _renderBufferIndex;
+    bool _dmaBufferNeutral[2];
+
     int _dmaChan0; // Slice 0 Ping
     int _dmaChan1; // Slice 0 Pong
     int _dmaChan2; // Slice 1 Ping
@@ -143,25 +145,26 @@ private:
     uint _pwmSlice0;
     uint _pwmSlice1;
     
-    volatile int _currentBufferIndex; // Last buffer freed by DMA IRQ, 0 or 1
     volatile uint32_t _lastBufferFillMs;
     volatile uint32_t _bufferFillCount;
     volatile uint32_t _dmaIrqCount;
     volatile uint32_t _dmaRearmCount;
     volatile uint32_t _dmaDesyncCount;
-    volatile bool _slice1RearmPending[2];
+    volatile uint32_t _neutralBufferCount;
+    uint32_t _completedDmaChannels;
+    uint32_t _lastServicedDmaIrqCount;
     bool _dmaStarted;
     
     void generateLUT();
     void lockState();
     void unlockState();
-    void fillBuffer(int bufferIndex);
+    bool fillBuffer(int bufferIndex);
+    bool canPublishBuffer(int channel0, int channel1) const;
     int16_t generateSample(int channel);
     void setupPWM();
     void setupDMA();
     uint32_t frequencyToPhaseIncrement(float freq) const;
     uint32_t phaseOffsetToAccumulator(float degrees) const;
-    void rearmDmaChannel(int channel, const uint32_t* readAddr);
     void updateAppliedTuning(const volatile WaveformState* state);
     bool enabledAtomic() const;
     bool swapPendingAtomic() const;

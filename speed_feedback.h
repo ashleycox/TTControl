@@ -95,7 +95,7 @@ private:
 
     void resetCounters();
     void resetMeasurements();
-    void recordAcceptedTransition(uint32_t nowUs);
+    void recordAcceptedTransition(uint64_t nowUs);
     bool acceptsPulseEdge(bool previousA, bool currentA) const;
     int8_t quadratureDelta(uint8_t previousState, uint8_t currentState) const;
     bool shouldCountQuadratureStep(uint8_t previousState, uint8_t currentState) const;
@@ -106,9 +106,9 @@ private:
     volatile uint8_t _quadratureMode;
     volatile bool _reverseDirection;
     volatile uint16_t _debounceUs;
-    volatile int32_t _count;
-    volatile uint32_t _lastPulseUs;
-    volatile uint32_t _lastAcceptedEdgeUs;
+    volatile uint16_t _timeoutMs;
+    volatile uint32_t _count;
+    volatile uint64_t _lastPulseUs;
     volatile uint32_t _invalidTransitions;
     volatile uint32_t _debouncedTransitions;
     volatile uint32_t _acceptedTransitions;
@@ -128,13 +128,12 @@ private:
 
     // Cached settings copied out of GlobalSettings. ISR-visible values above are volatile; the remaining values are read only from Core 0.
     uint16_t _countsPerRev;
-    uint16_t _timeoutMs;
     uint16_t _updateIntervalMs;
     uint16_t _lockTimeMs;
     float _filterAlpha;
     float _lockToleranceRpm;
 
-    int32_t _lastSampleCount;
+    uint32_t _lastSampleCount;
     uint32_t _lastSampleMs;
     uint32_t _lockCandidateStartMs;
     float _targetRpm;
@@ -148,7 +147,7 @@ private:
 
     // Setup capture starts from a counter baseline and reports deltas without disturbing the normal ISR counting path.
     volatile bool _setupActive;
-    int32_t _setupStartCount;
+    uint32_t _setupStartCount;
     uint32_t _setupStartInvalidTransitions;
     uint32_t _setupStartDebouncedTransitions;
     uint32_t _setupStartMs;
