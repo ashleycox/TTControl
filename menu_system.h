@@ -38,6 +38,7 @@ public:
     // --- Interaction Methods ---
     virtual void onSelect(MenuPage*& currentPage) {} // Called when Select button pressed
     virtual void onInput(int delta) {} // Called when Encoder rotated (if editing)
+    virtual void resetEdit() {}
     virtual bool onBack(MenuPage*& currentPage) { return false; } // Called when Back pressed
 
     // --- State Methods ---
@@ -83,6 +84,7 @@ public:
 
     // --- Interaction ---
     void select(MenuPage*& currentPage); // Activate selected item
+    void resetEdits();
     void input(int delta); // Pass input to selected item
 
 private:
@@ -165,6 +167,7 @@ public:
 
     bool isEditable() const override { return true; }
     bool isEditing() const override { return _editing; }
+    void resetEdit() override { _editing = false; }
     bool isDirty() const override { return _temp != *_target; }
     bool onBack(MenuPage*& currentPage) override {
         // Back from an individual edit accepts the previewed value. Higher-level Save/Cancel flows, such as per-speed tuning, use shadow settings.
@@ -208,6 +211,7 @@ public:
 
     bool isEditable() const override { return true; }
     bool isEditing() const override { return _editing; }
+    void resetEdit() override { _editing = false; }
     bool isDirty() const override { return _temp != *_target; }
 
 private:
@@ -257,6 +261,7 @@ public:
 
     bool isEditable() const override { return true; }
     bool isEditing() const override { return _editing; }
+    void resetEdit() override { _editing = false; }
     bool isDirty() const override;
 
 private:

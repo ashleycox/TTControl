@@ -106,6 +106,12 @@ void MenuPage::select(MenuPage*& currentPage) {
     item->onSelect(currentPage);
 }
 
+void MenuPage::resetEdits() {
+    for (auto item : _items) {
+        if (item) item->resetEdit();
+    }
+}
+
 void MenuPage::input(int delta) {
     clampSelection();
     MenuItem* item = getVisibleItem(_selection);
@@ -155,7 +161,9 @@ MenuAction::MenuAction(const char* label, ActionCallback callback)
     : MenuItem(label), _callback(callback) {}
 
 void MenuAction::onSelect(MenuPage*& currentPage) {
-    if (_callback) _callback();
+    // Some actions rebuild the page and delete the selected item.
+    ActionCallback callback = _callback;
+    if (callback) callback();
 }
 
 // --- MenuNav (Submenu Link) ---
@@ -391,9 +399,7 @@ void MenuText::onInput(int delta) {
             if (charset[i] == c) { idx = i; break; }
         }
         
-        idx += delta;
-        while (idx < 0) idx += charsetLen;
-        while (idx >= charsetLen) idx -= charsetLen;
+        idx = (idx + delta % charsetLen + charsetLen) % charsetLen;
         
         _temp[_cursorPos] = charset[idx];
         
@@ -433,6 +439,7 @@ void MenuText::getValueString(char* buffer, size_t size) const {
 }
 
 bool MenuText::isDirty() const {
+    if (!_editing) return false;
     // Compare target text to temp text while treating internal pound token as either UTF-8 pound or legacy single-byte pound.
     size_t targetIndex = 0;
     size_t tempIndex = 0;

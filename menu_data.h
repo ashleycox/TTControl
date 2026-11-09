@@ -38,6 +38,8 @@ extern int menuShadowSpeedIndex;
 // Builder Function
 void buildMenuSystem();
 void initMenuState();
+void clearUnlockPin();
+void updateSpeedLabel();
 void commitMenuShadowSettings();
 void saveMenuChangesAndExit();
 void cancelMenuChangesAndExit();

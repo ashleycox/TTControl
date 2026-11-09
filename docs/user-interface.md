@@ -9,11 +9,11 @@ TT Control uses a one-bit display surface and a rotary encoder. The default phys
 | Wake from standby | Short press | |
 | Start or stop the motor | Short press | A running motor stops on release without waiting for the double-press window. |
 | Change speed | Turn | Cycles through the enabled speeds. |
-| Change dashboard view | Press and turn | |
-| Open the menu | Double press | |
+| Change dashboard view | Press and turn | Releasing the button after turning leaves the motor state as it was. |
+| Open the menu | Double press | Available while the motor is stopped or in standby. |
 | Enter standby | Hold on the dashboard | |
 | Go back | Hold in a submenu | |
-| Cancel menu edits | Hold in the Main Menu | Reloads settings from flash. |
+| Cancel menu edits | Hold in the Main Menu | Reloads saved settings or restores the values from menu entry in Safe Mode. |
 | Save and exit | Very long hold in the menu | Saves all pending changes. |
 
 With the optional pitch encoder fitted, turning it adjusts the highlighted value without entering edit mode. In edit mode the primary encoder makes fine adjustments and the pitch encoder makes coarse adjustments.
@@ -66,7 +66,7 @@ Stats, CPU, Memory, and Flash can be removed from the dashboard cycle in the Dis
 - **Network:** Visible only on Wi-Fi builds.
 - **Presets:** Load, save, rename, and clear presets.
 - **Save & Exit:** Saves changes and returns to the dashboard.
-- **Cancel:** Discards changes and reloads settings from flash.
+- **Cancel:** Restores the saved settings. If the reload fails, the menu stays open and reports the error. In Safe Mode, it restores the settings from menu entry.
 
 ## Speed Tuning
 
@@ -238,7 +238,7 @@ This menu is available only on Wi-Fi builds. See [Web interface](web-interface.m
 - **Wi-Fi:** Enables or disables network services.
 - **Mode:** Setup AP, Station, or Station plus setup AP.
 - **Station / IP/Power / Setup AP / Web Access:** Opens the corresponding settings page.
-- **Apply:** Saves network settings and reconnects.
+- **Apply:** Saves the edited network settings and reconnects. If another interface has changed the network configuration, select **Refresh** before editing again.
 - **Force AP:** Starts setup access point mode.
 - **Refresh:** Rebuilds the page with current status.
 

@@ -47,6 +47,7 @@ public:
     
     // Check if main button is currently held down
     bool isButtonDown() { return _btnPressed; }
+    void consumeButtonPress();
     
     // Injection for Serial/Testing
     void injectDelta(int delta);
@@ -58,40 +59,42 @@ public:
     bool isStandbyPressed();
 
 private:
-    /*
-     * Encoder State
-     * Main encoder position is incremented in the GPIO ISR and consumed from the
-     * Core 0 loop.
-     */
-    volatile long _encoderPosition;
-    long _lastEncoderPosition;
+    // GPIO ISRs count transitions while the Core 0 loop is busy.
+    volatile int _mainEncoderTicks;
+    volatile int _pitchEncoderTicks;
     
     int _encDelta; // Accumulated delta since last read
     uint32_t _lastEncTime;
     int _encAccel;
     
     // Pitch Encoder State
-    int _pitchLastClk;
     int _pitchDelta;
     uint32_t _lastPitchTime;
     int _pitchAccel;
     
     // Button State. Clicks are resolved after the double-click window expires so a short press is not emitted prematurely.
     bool _btnPressed;
+    bool _buttonPressConsumed;
     uint32_t _btnPressTime;
     bool _waitingForDoubleClick;
     uint32_t _doubleClickTimer;
     int _clickCount;
     
-    // Global Button State
-    bool _speedBtnState;
-    uint32_t _speedBtnTime;
-    bool _startStopBtnState;
-    uint32_t _startStopBtnTime;
-    bool _standbyBtnState;
-    uint32_t _standbyBtnTime;
-    
+    struct DebouncedButton {
+        bool stableHigh = true;
+        bool rawHigh = true;
+        uint32_t rawSince = 0;
+
+        void begin(int pin);
+        bool pressed(int pin);
+    };
+
+    DebouncedButton _speedButton;
+    DebouncedButton _startStopButton;
+    DebouncedButton _standbyButton;
+
     static void isrEncoder();
+    static void isrPitchEncoder();
 
     // Event Queue (Single item buffer). The UI polls frequently, so one pending semantic event is enough and avoids dynamic allocation.
     InputEvent _pendingEvent;
@@ -99,7 +102,6 @@ private:
     // Injection State
     int _injectedDelta;
     
-    int readPitchEncoder();
 };
 
 #endif // INPUT_H

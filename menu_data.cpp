@@ -155,7 +155,10 @@ void updateSpeedLabel() {
     }
 }
 
+static GlobalSettings safeModeMenuSettings;
+
 void initMenuState() {
+    if (safeModeActive) safeModeMenuSettings = settings.get();
     // Called when the menu opens so edits begin from the currently selected motor speed.
     menuShadowSpeedIndex = (int)motor.getSpeed();
     menuShadowSettings = settings.get().speeds[menuShadowSpeedIndex];
@@ -210,9 +213,15 @@ void cancelMenuChangesAndExit() {
         ui.showError("Braking in Progress", 1500);
         return;
     }
-    // Reload persisted settings to discard shadow edits and any live global menu edits made during this menu session.
-    settings.load();
     motor.endRelayTest();
+    if (safeModeActive) {
+        const uint32_t totalRuntime = settings.get().totalRuntime;
+        settings.get() = safeModeMenuSettings;
+        settings.get().totalRuntime = totalRuntime;
+    } else if (!settings.load(false)) {
+        ui.showError("Reload failed", 2000);
+        return;
+    }
     motor.applySettings();
     ui.exitMenu();
 }
@@ -232,6 +241,10 @@ void actionFactoryReset() {
     }
     // Confirmation keeps the destructive filesystem format behind a second click.
     ui.showConfirm("Factory Reset?", [](){
+        if (motor.isMoving()) {
+            ui.showError("Stop Motor First", 2000);
+            return;
+        }
         motor.emergencyStop();
         if (!settings.factoryReset()) {
             ui.showError("Reset Failed", 2000);
@@ -251,25 +264,49 @@ void actionFactoryReset() {
     });
 }
 
+void clearUnlockPin() {
+    memset(unlockPinBuffer, 0, sizeof(unlockPinBuffer));
+}
+
 void actionUnlockDevice() {
     // Unlock page uses a separate buffer so failed attempts never overwrite the saved PIN.
     if (networkManager.unlockDevice(unlockPinBuffer)) {
-        memset(unlockPinBuffer, 0, sizeof(unlockPinBuffer));
+        clearUnlockPin();
         ui.showMessage("Unlocked", 1000);
         ui.exitMenu();
     } else {
-        memset(unlockPinBuffer, 0, sizeof(unlockPinBuffer));
+        clearUnlockPin();
         ui.showMessage("Wrong PIN", 1500);
     }
 }
 
+static bool saveMenuNetworkConfig(const NetworkConfig& candidate) {
+    NetworkConfig& config = networkManager.getConfig();
+    const NetworkConfig previous = config;
+    config = candidate;
+    if (!networkManager.save()) {
+        config = previous;
+        ui.showError(safeModeActive ? "Safe Mode Read Only" : "Save Failed", 2000);
+        return false;
+    }
+
+    if (previous.deviceLockEnabled != config.deviceLockEnabled) {
+        networkManager.setDeviceLockEnabled(config.deviceLockEnabled);
+    } else if (strcmp(previous.webPin, config.webPin) != 0) {
+        networkManager.lockDevice();
+    }
+    return true;
+}
+
 static void saveSecurityPin() {
-    if (!networkManager.setWebPin(securityPinBuffer)) {
+    size_t length = strlen(securityPinBuffer);
+    if (length < 4 || length > NETWORK_WEB_PIN_MAX) {
         ui.showMessage("PIN 4-8 chars", 1500);
         return;
     }
-    if (networkManager.save()) ui.showMessage("PIN Saved", 1000);
-    else ui.showError(safeModeActive ? "Safe Mode Read Only" : "Save Failed", 2000);
+    NetworkConfig candidate = networkManager.getConfig();
+    memcpy(candidate.webPin, securityPinBuffer, length + 1);
+    if (saveMenuNetworkConfig(candidate)) ui.showMessage("PIN Saved", 1000);
 }
 
 static void actionEnterSecurity() {
@@ -287,19 +324,23 @@ static void actionEnterSecurity() {
     pageSecurity->addItem(new MenuAction("Save PIN", saveSecurityPin));
 
     MenuAction* enableLock = new MenuAction("Enable Lock", [](){
-        networkManager.setDeviceLockEnabled(true);
-        if (networkManager.save()) ui.showMessage("Lock Enabled", 1000);
-        else ui.showError(safeModeActive ? "Safe Mode Read Only" : "Save Failed", 2000);
-        actionEnterSecurity();
+        NetworkConfig candidate = networkManager.getConfig();
+        candidate.deviceLockEnabled = true;
+        if (saveMenuNetworkConfig(candidate)) {
+            ui.showMessage("Lock Enabled", 1000);
+            ui.exitMenu();
+        }
     });
     enableLock->setVisibleWhen([](){ return !networkManager.isDeviceLockEnabled(); });
     pageSecurity->addItem(enableLock);
 
     MenuAction* disableLock = new MenuAction("Disable Lock", [](){
-        networkManager.setDeviceLockEnabled(false);
-        if (networkManager.save()) ui.showMessage("Lock Disabled", 1000);
-        else ui.showError(safeModeActive ? "Safe Mode Read Only" : "Save Failed", 2000);
-        actionEnterSecurity();
+        NetworkConfig candidate = networkManager.getConfig();
+        candidate.deviceLockEnabled = false;
+        if (saveMenuNetworkConfig(candidate)) {
+            ui.showMessage("Lock Disabled", 1000);
+            actionEnterSecurity();
+        }
     });
     disableLock->setVisibleWhen([](){ return networkManager.isDeviceLockEnabled(); });
     pageSecurity->addItem(disableLock);
@@ -373,22 +414,25 @@ void buildPresetSlotMenu(int slot) {
             ui.showError("Braking in Progress", 1500);
             return;
         }
-        if (settings.loadPreset(currentSlot)) {
-            motor.applySettings();
-            if (settings.save(false, true)) {
-                ui.showMessage("Loaded!", 2000);
-                ui.exitMenu(); // Exit to apply
-            } else {
-                ui.showError("Loaded, Save Failed", 2000);
-            }
-        } else {
-            ui.showError("Empty Slot", 2000);
+        const GlobalSettings previous = settings.get();
+        if (!settings.loadPreset(currentSlot)) {
+            ui.showError(safeModeActive ? "Safe Mode Read Only" : "Preset Unavailable", 2000);
+            return;
         }
+        if (!settings.save(false, true)) {
+            settings.get() = previous;
+            ui.showError("Save Failed", 2000);
+            return;
+        }
+        motor.applySettings();
+        ui.showMessage("Loaded!", 2000);
+        ui.exitMenu();
     }));
 
     // Save writes the active settings snapshot to the chosen slot.
     pageSlot->addItem(new MenuAction("Save", [](){
         ui.showConfirm("Overwrite?", [](){
+            commitMenuShadowSettings();
             if (settings.savePreset(currentSlot)) {
                 ui.showMessage("Saved!", 2000);
                 ui.back();
@@ -592,8 +636,24 @@ void actionEnterRelayTest() {
     ui.navigateTo(pageRelayTest);
 }
 
+static NetworkConfig menuNetworkConfig;
+static NetworkConfig menuNetworkBaseline;
+
+static bool applyMenuNetworkConfig() {
+    NetworkConfig& active = networkManager.getConfig();
+    if (memcmp(&active, &menuNetworkBaseline, sizeof(active)) != 0) {
+        ui.showError("Network changed. Refresh.", 2000);
+        return false;
+    }
+    if (!saveMenuNetworkConfig(menuNetworkConfig)) return false;
+    memcpy(&menuNetworkBaseline, &active, sizeof(active));
+    menuNetworkConfig = active;
+    networkManager.restart();
+    return true;
+}
+
 void actionEnterNetwork() {
-    // Network pages edit NetworkConfig directly and apply/restart only when the user chooses Apply.
+    // Keep live Wi-Fi and access settings unchanged until the user chooses Apply.
     if (!networkManager.isAvailable()) {
         ui.showError("No Wi-Fi", 2000);
         return;
@@ -605,7 +665,10 @@ void actionEnterNetwork() {
     rebuildMenuPage(pageNetworkAccessPoint, "Setup AP");
     rebuildMenuPage(pageNetworkWeb, "Web Access");
 
-    NetworkConfig& cfg = networkManager.getConfig();
+    const NetworkConfig& active = networkManager.getConfig();
+    memcpy(&menuNetworkBaseline, &active, sizeof(active));
+    menuNetworkConfig = active;
+    NetworkConfig& cfg = menuNetworkConfig;
     char status[32];
     snprintf(status, sizeof(status), "Status: %s", networkManager.statusText());
     pageNetwork->addItem(new MenuDynamicInfo(String(status)));
@@ -641,31 +704,19 @@ void actionEnterNetwork() {
     pageNetworkWeb->addItem(new MenuText("Web PIN", cfg.webPin, NETWORK_WEB_PIN_MAX));
     pageNetworkWeb->addItem(new MenuByte("Web Home", &cfg.webHomePage, 0, WEB_HOME_PAGE_COUNT - 1, webHomeLabels, WEB_HOME_PAGE_COUNT));
     pageNetworkWeb->addItem(new MenuAction("Reset PIN", [](){
-        NetworkConfig& cfg = networkManager.getConfig();
-        strncpy(cfg.webPin, NETWORK_DEFAULT_WEB_PIN, NETWORK_WEB_PIN_MAX);
-        cfg.webPin[NETWORK_WEB_PIN_MAX] = 0;
+        strncpy(menuNetworkConfig.webPin, NETWORK_DEFAULT_WEB_PIN, NETWORK_WEB_PIN_MAX);
+        menuNetworkConfig.webPin[NETWORK_WEB_PIN_MAX] = 0;
         ui.showMessage("PIN Reset", 1200);
     }));
     addBackItem(pageNetworkWeb);
 
     pageNetwork->addItem(new MenuAction("Apply", [](){
-        if (!networkManager.save()) {
-            ui.showError(safeModeActive ? "Safe Mode Read Only" : "Save Failed", 2000);
-            return;
-        }
-        networkManager.restart();
-        ui.showMessage("Network Applied", 1500);
+        if (applyMenuNetworkConfig()) ui.showMessage("Network Applied", 1500);
     }));
     pageNetwork->addItem(new MenuAction("Force AP", [](){
-        NetworkConfig& cfg = networkManager.getConfig();
-        cfg.enabled = true;
-        cfg.mode = NETWORK_MODE_AP;
-        if (!networkManager.save()) {
-            ui.showError(safeModeActive ? "Safe Mode Read Only" : "Save Failed", 2000);
-            return;
-        }
-        networkManager.restart();
-        ui.showMessage("Setup AP On", 1500);
+        menuNetworkConfig.enabled = true;
+        menuNetworkConfig.mode = NETWORK_MODE_AP;
+        if (applyMenuNetworkConfig()) ui.showMessage("Setup AP On", 1500);
     }));
     pageNetwork->addItem(new MenuAction("Refresh", actionEnterNetwork));
     addBackItem(pageNetwork);

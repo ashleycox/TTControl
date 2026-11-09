@@ -226,34 +226,26 @@ void UserInterface::begin() {
         delay(1000);
     }
 
-    // Optional dedicated buttons bypass the encoder event stream and are sampled by InputManager on every UI update.
-    #ifdef SPEED_BUTTON_ENABLE
-    if (SPEED_BUTTON_ENABLE) hal.setPinMode(PIN_BTN_SPEED, INPUT_PULLUP);
-    #endif
-
-    #ifdef START_STOP_BUTTON_ENABLE
-    if (START_STOP_BUTTON_ENABLE) hal.setPinMode(PIN_BTN_START_STOP, INPUT_PULLUP);
-    #endif
-
-    #ifdef STANDBY_BUTTON_ENABLE
-    if (STANDBY_BUTTON_ENABLE) hal.setPinMode(PIN_BTN_STANDBY, INPUT_PULLUP);
-    #endif
-
     _lastInputTime = millis();
 }
 
 void UserInterface::update() {
-    // Poll first, then route events. Physical display transfer is deferred to render() near the end of the Core 0 loop.
+    // Expire dialogs even if a higher-priority screen prevented them from drawing.
+    uint32_t now = millis();
+    if (_showingError && now - _errorStartTime >= _errorDuration) _showingError = false;
+    if (_showingMessage && now - _messageStartTime >= _messageDuration) _showingMessage = false;
+
     _input.update();
     handleInput();
 
-    // Idle timers are measured from the last physical or injected input.
-    uint32_t now = millis();
+    // Input and its actions may have updated the idle timer.
+    now = millis();
+    if (_showingGoodbye && !motor.isStandby()) _showingGoodbye = false;
     uint32_t elapsed = (now - _lastInputTime) / 1000; // Seconds
 
     // Auto-standby only applies when stopped; a running record should continue until explicit user or fault action stops it.
     uint8_t stbyDelay = settings.get().autoStandbyDelay;
-    if (stbyDelay > 0 && motor.getState() == STATE_STOPPED) {
+    if (stbyDelay > 0 && !_inMenu && motor.getState() == STATE_STOPPED) {
         if (elapsed > (stbyDelay * 60)) {
             motor.toggleStandby();
             _lastInputTime = now;
@@ -262,7 +254,7 @@ void UserInterface::update() {
 
     // Auto-dim is a running-only low-distraction dashboard mode. First input wakes the standard dashboard and is consumed in handleInput().
     uint8_t dimDelay = settings.get().autoDimDelay;
-    if (dimDelay > 0 && motor.isRunning() && _statusMode != 2) {
+    if (dimDelay > 0 && !_inMenu && motor.isRunning() && _statusMode != 2) {
         if (elapsed > (dimDelay * 60)) {
             _statusMode = 2; // Switch to Dim Mode
         }
@@ -282,12 +274,12 @@ void UserInterface::update() {
             case 6: sleepMs = 600000; break;
         }
 
-        sleepExpired = !motor.isRunning() && (now - _lastInputTime > sleepMs);
+        sleepExpired = !motor.isMoving() && (now - _lastInputTime > sleepMs);
     }
 
     // Standby either animates a screensaver or requests panel sleep. Critical and modal screens override that request below.
     if (motor.isStandby()) {
-        if (settings.get().screensaverEnabled) {
+        if (!_inMenu && settings.get().screensaverEnabled) {
             _screensaverActive = true;
         } else {
             _screensaverActive = false;
@@ -299,7 +291,7 @@ void UserInterface::update() {
 
     bool attentionScreen = errorHandler.hasCriticalError() || _showingError || _showingConfirm ||
                            _showingMessage || _showingGoodbye || motor.isSweepingMode() || _inMenu;
-    bool displayNeeded = attentionScreen || motor.isRunning() || _screensaverActive || !sleepExpired;
+    bool displayNeeded = attentionScreen || motor.isMoving() || _screensaverActive || !sleepExpired;
     displayManager.setPower(displayNeeded);
     displayManager.setBrightness(settings.get().displayBrightness);
     displayManager.setDimmed(_statusMode == 2 && !attentionScreen);
@@ -323,10 +315,37 @@ void UserInterface::render() {
 void UserInterface::handleInput() {
     InputEvent evt = _input.getEvent();
     int delta = _input.getEncoderDelta();
+    const bool speedButton = _input.isSpeedButtonPressed();
+    const bool startStopButton = _input.isStartStopPressed();
+    const bool standbyButton = _input.isStandbyPressed();
+#if PITCH_CONTROL_ENABLE
+    const int pitchDelta = _input.getPitchDelta();
+#endif
+
+    if (errorHandler.hasCriticalError()) {
+        _showingConfirm = false;
+        return;
+    }
+
+    const bool locked = networkManager.isDeviceLocked();
+    if (locked && motor.isSweepingMode()) motor.stopOutputSweep(false);
+    if (locked && _inMenu && _currentPage != pageUnlock) {
+        if (_currentPage == pageRelayTest) motor.endRelayTest();
+        exitMenu();
+        _showingConfirm = false;
+    }
+
+    const bool dashboardGesture = !locked && !_inMenu && !_showingConfirm && !_showingError &&
+                                  !_screensaverActive && !motor.isSweepingMode() &&
+                                  _input.isButtonDown() && delta != 0;
+    if (dashboardGesture) _input.consumeButtonPress();
 
     // A short/double press locks the current value; Back cancels and restores the complete pre-sweep tune.
     if (motor.isSweepingMode()) {
-        if (evt == EVT_SELECT || evt == EVT_DOUBLE_CLICK) {
+        if (startStopButton || standbyButton) {
+            motor.stopOutputSweep(false);
+            if (motor.isRunning()) motor.stop();
+        } else if (evt == EVT_SELECT || evt == EVT_DOUBLE_CLICK) {
             motor.stopOutputSweep(true);
             if (settings.save(false, true)) {
                 showMessage("Locked & Saved!", 2000);
@@ -343,14 +362,20 @@ void UserInterface::handleInput() {
     }
 
     // Any physical or injected input wakes the panel and resets idle timers.
-    if (evt != EVT_NONE || delta != 0 || _input.isButtonDown()) {
+    bool activity = evt != EVT_NONE || delta != 0 || _input.isButtonDown() ||
+                    speedButton || startStopButton || standbyButton;
+#if PITCH_CONTROL_ENABLE
+    activity = activity || pitchDelta != 0;
+#endif
+    if (activity) {
         _lastInputTime = millis();
         displayManager.setPower(true);
 
         // The first input from dim mode is consumed to avoid an accidental speed change or menu action while the user is only waking the display.
         if (_statusMode == 2) {
-            _statusMode = 0; // Restore to Standard
-            return;
+            _statusMode = 0;
+            if (!speedButton && !startStopButton && !standbyButton &&
+                    !(evt == EVT_SELECT && motor.isRunning() && !_inMenu)) return;
         }
     }
 
@@ -358,72 +383,55 @@ void UserInterface::handleInput() {
     // parameters complete. If a remote command starts braking while the local
     // menu is open, freeze edits instead of allowing live setting pointers to
     // alter the drive envelope mid-sequence.
-    if (_inMenu && motor.getState() == STATE_STOPPING) {
-#if PITCH_CONTROL_ENABLE
-        int ignoredPitchDelta = _input.getPitchDelta();
-#endif
-        bool attemptedInput = evt != EVT_NONE || delta != 0 || _input.isButtonDown();
-#if PITCH_CONTROL_ENABLE
-        attemptedInput = attemptedInput || ignoredPitchDelta != 0;
-#endif
-        if (attemptedInput) showMessage("Braking in progress", 1000);
+    if (_inMenu && motor.getState() == STATE_STOPPING && !locked) {
+        if (activity) showMessage("Braking in progress", 1000);
         return;
     }
 
-    // Locked mode still allows menu unlock entry, stop, and standby. Other actions show a short "UI Locked" message without changing settings.
-    if (!_inMenu && networkManager.isDeviceLocked()) {
-        bool speedButton = _input.isSpeedButtonPressed();
-        bool startStopButton = _input.isStartStopPressed();
-        bool standbyButton = _input.isStandbyPressed();
-
-        if (evt == EVT_DOUBLE_CLICK) {
-            enterMenu();
-            return;
-        }
-
-        if ((evt == EVT_SELECT || startStopButton) && motor.isRunning()) {
+    // Stop and standby remain available when the local controls are locked.
+    if (locked) {
+        if (((!_inMenu && evt == EVT_SELECT) || startStopButton) && motor.isRunning()) {
             motor.stop();
             showMessage("Locked Stop", 1000);
             return;
         }
 
-        if ((evt == EVT_BACK || evt == EVT_EXIT || standbyButton) && !motor.isStandby()) {
-            motor.toggleStandby();
-            _showingGoodbye = true;
-            _goodbyeStartTime = millis();
-            displayManager.setPower(true);
+        if ((!_inMenu && (evt == EVT_BACK || evt == EVT_EXIT)) || standbyButton) {
+            requestStandby();
             return;
         }
 
-        if (evt != EVT_NONE || delta != 0 || speedButton || startStopButton || standbyButton) {
-            showMessage("UI Locked", 1000);
+        if (!_inMenu) {
+            if (evt == EVT_DOUBLE_CLICK) enterMenu();
+            else if (evt != EVT_NONE || delta != 0 || speedButton || startStopButton) {
+                showMessage("UI Locked", 1000);
+            }
+            return;
         }
-        return;
-    }
-
-    // Dedicated buttons are global because they are intended as direct hardware controls, not menu-only controls.
-    if (_input.isSpeedButtonPressed()) {
-        motor.cycleSpeed();
-        // Keep the per-speed menu shadow aligned with the motor speed when the hardware speed button is used while inside the menu.
-        if (_inMenu) {
-             menuShadowSpeedIndex = (int)motor.getSpeed();
-             menuShadowSettings = settings.get().speeds[menuShadowSpeedIndex];
-             extern void updateSpeedLabel();
-             updateSpeedLabel();
+    } else {
+        // Dedicated buttons remain available during menu navigation and tests.
+        if (speedButton) {
+            if (_inMenu && motor.getState() != STATE_STOPPING && !motor.isRelayTestMode()) {
+                if (_currentPage) _currentPage->resetEdits();
+                commitMenuShadowSettings();
+                motor.cycleSpeed();
+                menuShadowSpeedIndex = (int)motor.getSpeed();
+                menuShadowSettings = settings.get().speeds[menuShadowSpeedIndex];
+                updateSpeedLabel();
+            } else {
+                motor.cycleSpeed();
+            }
         }
-    }
 
-    if (_input.isStartStopPressed()) {
-        if (motor.isStandby()) motor.toggleStandby(); // Wake
-        else motor.toggleStartStop();
-    }
-
-    if (_input.isStandbyPressed()) {
-        motor.toggleStandby();
+        if (startStopButton) {
+            if (motor.isStandby()) motor.toggleStandby();
+            else motor.toggleStartStop();
+        }
+        if (standbyButton) motor.toggleStandby();
     }
 
     // Screensaver wake consumes the input except for Select in standby, which intentionally wakes the controller out of standby as well as the display.
-    if (_screensaverActive && (evt != EVT_NONE || delta != 0)) {
+    if (_screensaverActive && evt != EVT_DOUBLE_CLICK && (evt != EVT_NONE || delta != 0)) {
         _screensaverActive = false;
 
         if (motor.isStandby() && evt == EVT_SELECT) {
@@ -433,30 +441,28 @@ void UserInterface::handleInput() {
     }
 
     // Error dialogs are dismiss-only; corrective action is already performed by the error source or by showError(muteOutputs=true).
-    if (_showingError && (evt != EVT_NONE)) {
-        _showingError = false;
+    if (_showingError) {
+        if (evt != EVT_NONE) _showingError = false;
         return;
     }
 
     // Confirmation dialogs own the encoder until resolved.
     if (_showingConfirm) {
         if (delta != 0) _confirmResult = !_confirmResult;
-        if (evt == EVT_SELECT) {
-            if (_confirmResult && _confirmAction) _confirmAction();
+        if (evt == EVT_SELECT || evt == EVT_BACK || evt == EVT_EXIT) {
             _showingConfirm = false;
+            if (evt == EVT_SELECT && _confirmResult && _confirmAction) _confirmAction();
         }
         return;
     }
 
     #if PITCH_CONTROL_ENABLE
-    int pitchDelta = _input.getPitchDelta();
-
     /*
      * In menus, the pitch encoder acts as a secondary edit control. When an item
      * is already editing it moves in coarse steps; otherwise it performs a quick
      * one-step edit and save.
      */
-    if (pitchDelta != 0 && _inMenu && _currentPage) {
+    if (!locked && pitchDelta != 0 && _inMenu && _currentPage) {
         MenuItem* item = _currentPage->getItem(_currentPage->getSelection());
         if (_transitionDirection == 0 && item && item->isEditable()) {
             if (item->isEditing()) {
@@ -470,7 +476,7 @@ void UserInterface::handleInput() {
         }
     }
     // Outside menus the pitch encoder adjusts running speed directly.
-    else if (pitchDelta != 0 && motor.isRunning() && !_inMenu) {
+    else if (!locked && pitchDelta != 0 && motor.isRunning() && !_inMenu) {
         float step = settings.get().pitchStepSize;
         motor.adjustPitchFreq(pitchDelta * step);
     }
@@ -484,7 +490,7 @@ void UserInterface::handleInput() {
         pitchBtnDownTime = millis();
     }
 
-    if (pitchBtn == HIGH && lastPitchBtn == LOW) {
+    if (!locked && pitchBtn == HIGH && lastPitchBtn == LOW) {
         uint32_t duration = millis() - pitchBtnDownTime;
         if (duration >= 2000) {
             motor.resetPitch();
@@ -530,11 +536,19 @@ void UserInterface::handleInput() {
             if (item && item->onBack(_currentPage)) return;
             // Relay test mode controls real relay outputs, so leaving that page always returns them to the normal off/test-complete state.
             if (_currentPage == pageRelayTest) motor.endRelayTest();
-            if (_menuStack.empty()) cancelMenuChangesAndExit();
+            if (_currentPage == pageUnlock) exitMenu();
+            else if (_menuStack.empty()) cancelMenuChangesAndExit();
             else back();
         }
 
-        if (evt == EVT_EXIT) saveMenuChangesAndExit();
+        if (evt == EVT_EXIT) {
+            if (_currentPage == pageUnlock) {
+                exitMenu();
+            } else {
+                if (item && item->isEditing()) item->onBack(_currentPage);
+                saveMenuChangesAndExit();
+            }
+        }
 
     } else {
         // Dashboard Select toggles start/stop, except standby uses it as wake.
@@ -552,18 +566,11 @@ void UserInterface::handleInput() {
         }
 
         // Long press/back enters standby and shows a short goodbye animation before the panel sleeps or screensaver takes over.
-        if (evt == EVT_BACK || evt == EVT_EXIT) {
-            if (!motor.isStandby()) {
-                motor.toggleStandby();
-                _showingGoodbye = true;
-                _goodbyeStartTime = millis();
-                displayManager.setPower(true);
-            }
-        }
+        if (evt == EVT_BACK || evt == EVT_EXIT) requestStandby();
 
         // Plain rotation changes speed; press-and-rotate cycles dashboard pages.
         if (delta != 0) {
-            if (_input.isButtonDown()) {
+            if (dashboardGesture) {
                 _statusMode = nextDashboardMode(_statusMode, delta > 0 ? 1 : -1);
             } else {
                 SpeedMode s = motor.getSpeed();
@@ -576,6 +583,16 @@ void UserInterface::handleInput() {
                 motor.setSpeed((SpeedMode)currentIdx);
             }
         }
+    }
+}
+
+void UserInterface::requestStandby() {
+    if (motor.isStandby()) return;
+    motor.toggleStandby();
+    if (motor.isStandby()) {
+        _showingGoodbye = true;
+        _goodbyeStartTime = millis();
+        displayManager.setPower(true);
     }
 }
 
@@ -656,10 +673,6 @@ void UserInterface::drawGoodbye() {
 
     if (x < -((int)w)) {
         _showingGoodbye = false;
-        // Screensaver-enabled standby is handled by the next update cycle.
-        if (!settings.get().screensaverEnabled) {
-             displayManager.setPower(false);
-        }
     }
 }
 
@@ -1370,7 +1383,6 @@ void UserInterface::drawMessage() {
                     uiCompact() ? boxY + 9 : boxY + (uiLarge() ? 30 : 24),
                     boxWidth - 12, uiCompact() ? 2 : 3, 10 * scale, scale);
 
-    if (millis() - _messageStartTime > _messageDuration) _showingMessage = false;
 }
 
 void UserInterface::drawError() {
@@ -1389,7 +1401,6 @@ void UserInterface::drawError() {
     drawWrappedText(_errorMsg, boxX + 6, boxY + (uiCompact() ? 29 : (uiLarge() ? 38 : 28)),
                     boxWidth - 12, uiCompact() ? 2 : 4, 10 * scale, scale);
 
-    if (millis() - _errorStartTime > _errorDuration) _showingError = false;
 }
 
 void UserInterface::drawCriticalInterlock() {
@@ -1425,6 +1436,7 @@ void UserInterface::navigateTo(MenuPage* page) {
 
 void UserInterface::back() {
     if (!_menuStack.empty()) {
+        if (_currentPage) _currentPage->resetEdits();
         // Pop back to the previous static page.
         _currentPage = _menuStack.back();
         _menuStack.pop_back();
@@ -1437,7 +1449,11 @@ void UserInterface::back() {
 }
 
 void UserInterface::exitMenu() {
-    // Leaving the menu discards navigation history. Save/cancel decisions are handled by menu_data.cpp before this is called.
+    if (_currentPage) _currentPage->resetEdits();
+    for (MenuPage* page : _menuStack) page->resetEdits();
+    if (_currentPage == pageUnlock) clearUnlockPin();
+    _transitionDirection = 0;
+    _transitionProgress = 0.0f;
     _inMenu = false;
     _menuStack.clear();
     _currentPage = nullptr;
@@ -1449,11 +1465,12 @@ void UserInterface::enterMenu() {
         return;
     }
     // initMenuState() refreshes shadow settings and dynamic labels before the first menu page is displayed.
-    initMenuState();
+    const bool locked = networkManager.isDeviceLocked();
+    if (locked) clearUnlockPin();
+    else initMenuState();
     _menuStack.clear();
     _inMenu = true;
-    // Locked devices enter the unlock page only; unlocked devices start at the main menu root.
-    _currentPage = networkManager.isDeviceLocked() ? pageUnlock : pageMain;
+    _currentPage = locked ? pageUnlock : pageMain;
 }
 
 void UserInterface::showMessage(const char* msg, uint32_t duration) {

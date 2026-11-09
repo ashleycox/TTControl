@@ -18,27 +18,20 @@ InputManager::InputManager() {
     _lastEncTime = 0;
     _encAccel = 0;
 
-    _pitchLastClk = HIGH;
     _pitchDelta = 0;
     _lastPitchTime = 0;
     _pitchAccel = 0;
 
     _btnPressed = false;
+    _buttonPressConsumed = false;
     _btnPressTime = 0;
     _waitingForDoubleClick = false;
     _doubleClickTimer = 0;
     _clickCount = 0;
 
-    _encoderPosition = 0;
-    _lastEncoderPosition = 0;
+    _mainEncoderTicks = 0;
+    _pitchEncoderTicks = 0;
     _inputInstance = this;
-
-    _speedBtnState = HIGH;
-    _speedBtnTime = 0;
-    _startStopBtnState = HIGH;
-    _startStopBtnTime = 0;
-    _standbyBtnState = HIGH;
-    _standbyBtnTime = 0;
 
     _pendingEvent = EVT_NONE;
     
@@ -50,19 +43,22 @@ void InputManager::begin() {
     hal.setPinMode(PIN_ENC_MAIN_CLK, INPUT_PULLUP);
     hal.setPinMode(PIN_ENC_MAIN_DT, INPUT_PULLUP);
     hal.setPinMode(PIN_ENC_MAIN_SW, INPUT_PULLUP);
+    // A button held through boot, including the Safe Mode gesture, is not a click.
+    _btnPressed = hal.digitalRead(PIN_ENC_MAIN_SW) == LOW;
+    _buttonPressConsumed = _btnPressed;
 
     // Main encoder uses an interrupt on CLK so UI polling can stay responsive even when the display draw takes a little time.
     attachInterrupt(digitalPinToInterrupt(PIN_ENC_MAIN_CLK), isrEncoder, CHANGE);
 
-    if (SPEED_BUTTON_ENABLE) hal.setPinMode(PIN_BTN_SPEED, INPUT_PULLUP);
-    if (START_STOP_BUTTON_ENABLE) hal.setPinMode(PIN_BTN_START_STOP, INPUT_PULLUP);
-    if (STANDBY_BUTTON_ENABLE) hal.setPinMode(PIN_BTN_STANDBY, INPUT_PULLUP);
+    if (SPEED_BUTTON_ENABLE) _speedButton.begin(PIN_BTN_SPEED);
+    if (START_STOP_BUTTON_ENABLE) _startStopButton.begin(PIN_BTN_START_STOP);
+    if (STANDBY_BUTTON_ENABLE) _standbyButton.begin(PIN_BTN_STANDBY);
 
     #if PITCH_CONTROL_ENABLE
     hal.setPinMode(PIN_ENC_PITCH_CLK, INPUT_PULLUP);
     hal.setPinMode(PIN_ENC_PITCH_DT, INPUT_PULLUP);
     hal.setPinMode(PIN_ENC_PITCH_SW, INPUT_PULLUP); // Optional switch
-    _pitchLastClk = hal.digitalRead(PIN_ENC_PITCH_CLK);
+    attachInterrupt(digitalPinToInterrupt(PIN_ENC_PITCH_CLK), isrPitchEncoder, CHANGE);
     #endif
 }
 
@@ -73,27 +69,29 @@ void InputManager::isrEncoder() {
     int clk = digitalRead(PIN_ENC_MAIN_CLK);
     int dt = digitalRead(PIN_ENC_MAIN_DT);
 
-    if (clk != dt) {
-        _inputInstance->_encoderPosition++;
-    } else {
-        _inputInstance->_encoderPosition--;
-    }
+    _inputInstance->_mainEncoderTicks += clk != dt ? 1 : -1;
+}
+
+void InputManager::isrPitchEncoder() {
+#if PITCH_CONTROL_ENABLE
+    if (!_inputInstance) return;
+    int clk = digitalRead(PIN_ENC_PITCH_CLK);
+    int dt = digitalRead(PIN_ENC_PITCH_DT);
+    _inputInstance->_pitchEncoderTicks += clk != dt ? 1 : -1;
+#endif
 }
 
 void InputManager::update() {
     uint32_t now = hal.getMillis();
 
-    /*
-     * --- Encoder Reading from ISR ---
-     * Copy the ISR counter with interrupts paused so delta calculation sees a
-     * coherent value.
-     */
     noInterrupts();
-    long pos = _encoderPosition;
+    int delta = _mainEncoderTicks;
+    _mainEncoderTicks = 0;
+#if PITCH_CONTROL_ENABLE
+    int pDelta = _pitchEncoderTicks;
+    _pitchEncoderTicks = 0;
+#endif
     interrupts();
-
-    long delta = pos - _lastEncoderPosition;
-    _lastEncoderPosition = pos;
 
     // Handle input injection from serial tests using the same path as hardware movement, including reverse direction and acceleration.
     if (_injectedDelta != 0) {
@@ -111,7 +109,7 @@ void InputManager::update() {
      */
     if (delta != 0) {
         if (now - _lastEncTime < 50) { // Fast rotation threshold
-            _encAccel++;
+            if (_encAccel < 6) _encAccel++;
             if (_encAccel > 5) delta *= 5;
             else if (_encAccel > 2) delta *= 2;
         } else {
@@ -128,11 +126,10 @@ void InputManager::update() {
 
     // --- Pitch Encoder Reading ---
     #if PITCH_CONTROL_ENABLE
-    int pDelta = readPitchEncoder();
     if (pDelta != 0) {
         // Pitch gets gentler acceleration than menu editing because small pitch changes are musically/mechanically meaningful.
         if (now - _lastPitchTime < 30) {
-             _pitchAccel++;
+             if (_pitchAccel < 6) _pitchAccel++;
              if (_pitchAccel > 5) pDelta *= 2; // Only 2x for pitch
         } else {
             _pitchAccel = 0;
@@ -157,11 +154,14 @@ void InputManager::update() {
         if (btnState && !_btnPressed) {
             // Press Start
             _btnPressed = true;
+            _buttonPressConsumed = false;
             _btnPressTime = now;
         } else if (!btnState && _btnPressed) {
             // Press Release
             _btnPressed = false;
             uint32_t duration = now - _btnPressTime;
+
+            if (_buttonPressConsumed) return;
 
             if (duration > 5000) {
                 _pendingEvent = EVT_EXIT; // Very Long Press (>5s)
@@ -196,6 +196,12 @@ void InputManager::update() {
     }
 }
 
+void InputManager::consumeButtonPress() {
+    _buttonPressConsumed = true;
+    _waitingForDoubleClick = false;
+    _clickCount = 0;
+}
+
 InputEvent InputManager::getEvent() {
     InputEvent e = _pendingEvent;
     _pendingEvent = EVT_NONE;
@@ -224,66 +230,32 @@ void InputManager::injectButton(bool pressed) {
 }
 
 
-// --- Global Button Implementations ---
+void InputManager::DebouncedButton::begin(int pin) {
+    hal.setPinMode(pin, INPUT_PULLUP);
+    stableHigh = rawHigh = hal.digitalRead(pin) == HIGH;
+    rawSince = millis();
+}
+
+bool InputManager::DebouncedButton::pressed(int pin) {
+    const bool reading = hal.digitalRead(pin) == HIGH;
+    const uint32_t now = millis();
+    if (reading != rawHigh) {
+        rawHigh = reading;
+        rawSince = now;
+    }
+    if (rawHigh == stableHigh || now - rawSince < 20) return false;
+    stableHigh = rawHigh;
+    return !stableHigh;
+}
 
 bool InputManager::isSpeedButtonPressed() {
-    #ifdef SPEED_BUTTON_ENABLE
-    if (!SPEED_BUTTON_ENABLE) return false;
-    bool reading = hal.digitalRead(PIN_BTN_SPEED);
-    // Optional discrete buttons are edge-triggered with a simple 200 ms guard.
-    if (reading == LOW && _speedBtnState == HIGH && (millis() - _speedBtnTime > 200)) {
-        _speedBtnTime = millis();
-        _speedBtnState = LOW;
-        return true;
-    }
-    if (reading == HIGH) _speedBtnState = HIGH;
-    #endif
-    return false;
+    return SPEED_BUTTON_ENABLE && _speedButton.pressed(PIN_BTN_SPEED);
 }
 
 bool InputManager::isStartStopPressed() {
-    #ifdef START_STOP_BUTTON_ENABLE
-    if (!START_STOP_BUTTON_ENABLE) return false;
-    bool reading = hal.digitalRead(PIN_BTN_START_STOP);
-    if (reading == LOW && _startStopBtnState == HIGH && (millis() - _startStopBtnTime > 200)) {
-        _startStopBtnTime = millis();
-        _startStopBtnState = LOW;
-        return true;
-    }
-    if (reading == HIGH) _startStopBtnState = HIGH;
-    #endif
-    return false;
+    return START_STOP_BUTTON_ENABLE && _startStopButton.pressed(PIN_BTN_START_STOP);
 }
 
 bool InputManager::isStandbyPressed() {
-    #ifdef STANDBY_BUTTON_ENABLE
-    if (!STANDBY_BUTTON_ENABLE) return false;
-    bool reading = hal.digitalRead(PIN_BTN_STANDBY);
-    if (reading == LOW && _standbyBtnState == HIGH && (millis() - _standbyBtnTime > 200)) {
-        _standbyBtnTime = millis();
-        _standbyBtnState = LOW;
-        return true;
-    }
-    if (reading == HIGH) _standbyBtnState = HIGH;
-    #endif
-    return false;
-}
-
-int InputManager::readPitchEncoder() {
-    #if PITCH_CONTROL_ENABLE
-    int clk = hal.digitalRead(PIN_ENC_PITCH_CLK);
-    int delta = 0;
-
-    if (clk != _pitchLastClk) {
-        if (hal.digitalRead(PIN_ENC_PITCH_DT) != clk) {
-            delta = 1;
-        } else {
-            delta = -1;
-        }
-    }
-    _pitchLastClk = clk;
-    return delta;
-    #else
-    return 0;
-    #endif
+    return STANDBY_BUTTON_ENABLE && _standbyButton.pressed(PIN_BTN_STANDBY);
 }

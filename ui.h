@@ -116,6 +116,7 @@ private:
     
     // Input and drawing are split so update() only polls, handles policy, and advances state.
     void handleInput();
+    void requestStandby();
     void draw();
     void drawDashboard();
     void drawSweepScreen();
