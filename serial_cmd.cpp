@@ -38,6 +38,8 @@ struct SettingItem {
 std::vector<SettingItem> registry;
 bool cliInitialized = false;
 static const size_t SERIAL_COMMAND_BUFFER_SIZE = 4096;
+static const size_t SERIAL_BYTES_PER_POLL = 128;
+static const size_t SERIAL_MAX_COMMAND_ARGS = 6;
 
 enum SerialSettingType : uint8_t {
     SERIAL_SETTING_BOOL,
@@ -342,6 +344,16 @@ static bool parseStrictInt(String value, int& out) {
     return true;
 }
 
+static bool parsePresetSlot(const String& value, uint8_t& slot) {
+    int slotNumber;
+    if (!parseStrictInt(value, slotNumber) || slotNumber < 1 || slotNumber > MAX_PRESET_SLOTS) {
+        Serial.println("Invalid preset slot (1-5).");
+        return false;
+    }
+    slot = slotNumber - 1;
+    return true;
+}
+
 static bool parseStrictFloat(String value, float& out) {
     value.trim();
     if (value.length() == 0) return false;
@@ -427,6 +439,12 @@ static void handleUiLockCommand(const String& input) {
         return;
     }
 
+    if (safeModeActive) {
+        Serial.println("Safe Mode is read-only.");
+        return;
+    }
+
+    NetworkConfig previous = networkManager.getConfig();
     if (input.startsWith("ui lock ")) {
         bool enabled = false;
         if (!parseBoolValue(input.substring(8), enabled)) {
@@ -435,6 +453,8 @@ static void handleUiLockCommand(const String& input) {
         }
         networkManager.setDeviceLockEnabled(enabled);
         if (!networkManager.save()) {
+            networkManager.getConfig() = previous;
+            networkManager.unlockDevice(previous.webPin);
             Serial.println("UI lock save failed.");
             return;
         }
@@ -450,7 +470,13 @@ static void handleUiLockCommand(const String& input) {
             Serial.println("PIN must be 4 to 8 characters.");
             return;
         }
-        Serial.println(networkManager.save() ? "PIN saved." : "PIN save failed.");
+        if (!networkManager.save()) {
+            networkManager.getConfig() = previous;
+            networkManager.unlockDevice(previous.webPin);
+            Serial.println("PIN save failed.");
+            return;
+        }
+        Serial.println("PIN saved.");
     }
 }
 
@@ -528,7 +554,7 @@ static bool copyConfigString(char* target, size_t targetSize, const String& valu
     return true;
 }
 
-static void parseCommandArgs(const String& text, std::vector<String>& args) {
+static bool parseCommandArgs(const String& text, std::vector<String>& args) {
     // Splits serial commands into tokens while preserving quoted SSIDs/passwords and allowing simple backslash escapes inside quotes.
     args.clear();
 
@@ -560,6 +586,7 @@ static void parseCommandArgs(const String& text, std::vector<String>& args) {
             tokenActive = true;
         } else if (c == ' ' || c == '\t') {
             if (tokenActive) {
+                if (args.size() == SERIAL_MAX_COMMAND_ARGS) return false;
                 args.push_back(current);
                 current = "";
                 tokenActive = false;
@@ -570,9 +597,12 @@ static void parseCommandArgs(const String& text, std::vector<String>& args) {
         }
     }
 
+    if (inQuote) return false;
     if (tokenActive) {
+        if (args.size() == SERIAL_MAX_COMMAND_ARGS) return false;
         args.push_back(current);
     }
+    return true;
 }
 
 enum WifiWizardStep : uint8_t {
@@ -855,8 +885,9 @@ static bool startWifiScan(bool forWizard) {
     wifiScanActive = true;
     wifiScanStartedMs = millis();
     wifiWizardScanCount = 0;
-    WiFi.scanDelete();
-    int result = WiFi.scanNetworks(true);
+    // The web UI may already be scanning with the same radio.
+    int result = WiFi.scanComplete();
+    if (result != -1) result = WiFi.scanNetworks(true);
     if (result == -2) {
         wifiScanActive = false;
         Serial.println("Unable to start Wi-Fi scan.");
@@ -911,8 +942,6 @@ static void finishWifiScan(int count) {
         }
     }
     Serial.println("-------------------------");
-    WiFi.scanDelete();
-
     if (wifiScanForWizard && wifiWizardActive && wifiWizardStep == WIFI_WIZARD_SCAN_WAIT) {
         setWifiWizardStep(WIFI_WIZARD_SSID);
     }
@@ -931,14 +960,13 @@ static void updateWifiSerialTasks() {
         return;
     }
 
-    if (millis() - wifiScanStartedMs > 15000) {
+    if (count != -1 || millis() - wifiScanStartedMs > 15000) {
+        Serial.println(count == -1 ? "Wi-Fi scan timed out." : "Wi-Fi scan failed.");
         wifiScanActive = false;
-        WiFi.scanDelete();
-        Serial.println("Wi-Fi scan timed out.");
         if (wifiScanForWizard && wifiWizardActive && wifiWizardStep == WIFI_WIZARD_SCAN_WAIT) {
-            wifiScanForWizard = false;
             setWifiWizardStep(WIFI_WIZARD_SSID);
         }
+        wifiScanForWizard = false;
     }
 #endif
 }
@@ -1840,10 +1868,17 @@ void handleSerialCommands() {
     static char inputBuffer[SERIAL_COMMAND_BUFFER_SIZE];
     static size_t inputLength = 0;
     static bool inputOverflow = false;
+    static bool inputInvalid = false;
     bool lineReady = false;
 
-    while (Serial.available() > 0 && !lineReady) {
-        char c = (char)Serial.read();
+    // Even a continuous stream without a newline must leave time for motor and UI polling.
+    for (size_t read = 0; read < SERIAL_BYTES_PER_POLL && Serial.available() > 0; read++) {
+        int c = Serial.read();
+        if (c < 0) break;
+        if (c == 0) {
+            inputInvalid = true;
+            continue;
+        }
         if (c == '\r') {
             continue;
         }
@@ -1861,10 +1896,11 @@ void handleSerialCommands() {
 
     if (!lineReady) return;
 
-    if (inputOverflow) {
+    if (inputOverflow || inputInvalid) {
+        Serial.println(inputOverflow ? "Serial command too long." : "Serial command contains a NUL byte.");
         inputLength = 0;
         inputOverflow = false;
-        Serial.println("Serial command too long.");
+        inputInvalid = false;
         return;
     }
 
@@ -1872,6 +1908,11 @@ void handleSerialCommands() {
     inputLength = 0;
     input.trim();
 
+        if (wifiWizardActive && networkManager.isDeviceLocked()) {
+            wifiWizardActive = false;
+            wifiWizardStep = WIFI_WIZARD_IDLE;
+            Serial.println("Wi-Fi setup wizard cancelled because the device locked.");
+        }
         if (wifiWizardActive) {
             // While the wizard is active, every line is wizard input until cancel or confirmation.
             handleWifiWizardInput(input);
@@ -1911,7 +1952,7 @@ void handleSerialCommands() {
                 Serial.println("Start blocked by critical fault. Reboot after correcting the fault.");
             } else {
                 motor.start();
-                Serial.println("Motor Started");
+                Serial.println(motor.isMoving() ? "Motor start requested." : "Motor could not start.");
             }
         }
         else if (input == "stop") {
@@ -1919,7 +1960,7 @@ void handleSerialCommands() {
                 Serial.println("Relay test is active. Use 'relay test off'.");
             } else {
                 motor.stop();
-                Serial.println("Motor Stopped");
+                Serial.println(motor.getState() == STATE_STOPPING ? "Motor stop requested." : "Motor is stopped.");
             }
         }
         else if (input.startsWith("speed ")) {
@@ -1975,6 +2016,10 @@ void handleSerialCommands() {
             Serial.println("Factory reset not started. Type 'factory reset confirm' to erase settings.");
         }
         else if (input == "factory reset confirm") {
+            if (safeModeActive) {
+                Serial.println("Safe Mode is read-only.");
+                return;
+            }
             if (motor.isMoving()) {
                 Serial.println("Stop the motor before factory reset.");
                 return;
@@ -2014,7 +2059,7 @@ void handleSerialCommands() {
         else if (input.startsWith("preset ")) {
             handlePresetCommand(input);
         }
-        else if (input.startsWith("relay test")) {
+        else if (input == "relay test" || input.startsWith("relay test ")) {
             handleRelayTestCommand(input);
         }
         else if (input == "wifi" || input.startsWith("wifi ")) {
@@ -2030,10 +2075,11 @@ void handleSerialCommands() {
                 Serial.println("Exit relay test before starting.");
             } else if (motor.getState() == STATE_STOPPING) {
                 Serial.println("Start blocked until braking completes.");
+            } else if (errorHandler.hasCriticalError()) {
+                Serial.println("Start blocked by critical fault. Reboot after correcting the fault.");
             } else {
-                if (motor.isStandby()) motor.toggleStandby();
                 motor.start();
-                Serial.println("Brake test motor start requested.");
+                Serial.println(motor.isMoving() ? "Brake test motor start requested." : "Motor could not start.");
             }
         }
         else if (input == "brake test stop") {
@@ -2121,45 +2167,28 @@ void handleSerialCommands() {
          * Preset JSON is line-oriented for serial monitor compatibility.
          */
         else if (input.startsWith("export preset ")) {
-            int slotNumber = 0;
-            if (!parseStrictInt(input.substring(14), slotNumber)) {
-                Serial.println("Invalid preset slot (1-5)");
-                return;
-            }
-            int slot = slotNumber - 1; // 1-based to 0-based
-            if (slot >= 0 && slot < MAX_PRESET_SLOTS) {
-                String out;
-                if (settings.exportPresetToJSON(slot, out)) {
-                    Serial.println(out);
-                } else {
-                    Serial.println("Error exporting preset.");
-                }
+            uint8_t slot;
+            if (!parsePresetSlot(input.substring(14), slot)) return;
+            String out;
+            if (settings.exportPresetToJSON(slot, out)) {
+                Serial.println(out);
             } else {
-                Serial.println("Invalid preset slot (1-5)");
+                Serial.println("Preset export failed.");
             }
         }
         else if (input.startsWith("import preset ")) {
             int firstSpace = input.indexOf(' ', 14);
-            if (firstSpace > 14) {
-                int slotNumber = 0;
-                if (!parseStrictInt(input.substring(14, firstSpace), slotNumber)) {
-                    Serial.println("Invalid preset slot (1-5)");
-                    return;
-                }
-                int slot = slotNumber - 1;
-                String jsonStr = input.substring(firstSpace + 1);
-                
-                if (slot >= 0 && slot < MAX_PRESET_SLOTS) {
-                    if (settings.importPresetFromJSON(slot, jsonStr)) {
-                        Serial.println("Preset imported successfully.");
-                    } else {
-                        Serial.println("Failed to import preset.");
-                    }
-                } else {
-                    Serial.println("Invalid preset slot (1-5)");
-                }
-            } else {
+            if (firstSpace <= 14) {
                 Serial.println("Usage: import preset <1-5> <json_string>");
+                return;
+            }
+
+            uint8_t slot;
+            if (!parsePresetSlot(input.substring(14, firstSpace), slot)) return;
+            if (settings.importPresetFromJSON(slot, input.substring(firstSpace + 1))) {
+                Serial.println("Preset imported.");
+            } else {
+                Serial.println("Preset import failed.");
             }
         }
         
@@ -2551,7 +2580,10 @@ static void handleClosedLoopCommand(const String& input) {
     rest.trim();
 
     std::vector<String> args;
-    parseCommandArgs(rest, args);
+    if (!parseCommandArgs(rest, args)) {
+        Serial.println("Invalid command arguments. Check quotation marks and argument count.");
+        return;
+    }
 
     if (args.empty() || args[0] == "help") {
         Serial.println("Closed-loop commands:");
@@ -2992,6 +3024,10 @@ static void markWifiConfigUpdated() {
 }
 
 static bool requireWifiAvailable() {
+    if (safeModeActive) {
+        Serial.println("Wi-Fi is disabled in Safe Mode.");
+        return false;
+    }
     if (networkManager.isAvailable()) return true;
     Serial.println("Network support is not enabled in this build.");
     return false;
@@ -3006,6 +3042,11 @@ static void handleWifiSetCommand(const std::vector<String>& args) {
 
     String key = args[1];
     key.toLowerCase();
+    if (key != "static" && args.size() != 3) {
+        Serial.println("Quote values containing spaces.");
+        return;
+    }
+
     NetworkConfig& cfg = networkManager.getConfig();
     bool parsedBool = false;
     uint8_t parsedMode = NETWORK_MODE_AP;
@@ -3192,12 +3233,13 @@ static void handleWifiClearCommand(const std::vector<String>& args) {
 
 static void handleWifiConnectCommand(const std::vector<String>& args) {
     // Convenience path for the common case: save station credentials and keep setup AP fallback enabled so recovery remains possible.
-    if (args.size() < 2) {
+    if (args.size() < 2 || args.size() > 3 || args[1].length() == 0) {
         Serial.println("Usage: wifi connect <ssid> [password]");
         return;
     }
 
-    NetworkConfig& cfg = networkManager.getConfig();
+    NetworkConfig& live = networkManager.getConfig();
+    NetworkConfig cfg = live;
     if (!copyConfigString(cfg.ssid, sizeof(cfg.ssid), args[1], "Station SSID")) return;
     String password = args.size() >= 3 ? args[2] : "";
     if (!copyConfigString(cfg.password, sizeof(cfg.password), password, "Station password")) return;
@@ -3217,7 +3259,10 @@ static void handleWifiConnectCommand(const std::vector<String>& args) {
         cfg.apChannel = NETWORK_DEFAULT_AP_CHANNEL;
     }
 
+    NetworkConfig previous = live;
+    live = cfg;
     if (!networkManager.save()) {
+        live = previous;
         Serial.println("Station credential save failed.");
         return;
     }
@@ -3231,7 +3276,10 @@ static void handleWifiCommand(const String& input) {
     rest.trim();
 
     std::vector<String> args;
-    parseCommandArgs(rest, args);
+    if (!parseCommandArgs(rest, args)) {
+        Serial.println("Invalid command arguments. Check quotation marks and argument count.");
+        return;
+    }
 
     if (args.empty()) {
         printWifiHelp();
@@ -3420,37 +3468,21 @@ static void handlePresetCommand(const String& input) {
             Serial.println("Preset load blocked until braking completes.");
             return;
         }
-        int slotNumber = 0;
-        if (!parseStrictInt(input.substring(12), slotNumber)) {
-            Serial.println("Invalid preset slot (1-5).");
-            return;
-        }
-        int slot = slotNumber - 1;
-        if (slot >= 0 && slot < MAX_PRESET_SLOTS) {
-            if (settings.loadPreset(slot)) {
-                motor.applySettings();
-                Serial.println("Preset loaded. Use 'save' to make it the boot settings.");
-            } else {
-                Serial.println("Preset slot is empty.");
-            }
+        uint8_t slot;
+        if (!parsePresetSlot(input.substring(12), slot)) return;
+        if (settings.loadPreset(slot)) {
+            motor.applySettings();
+            Serial.println("Preset loaded. Use 'save' to make it the boot settings.");
         } else {
-            Serial.println("Invalid preset slot (1-5).");
+            Serial.println("Preset load failed.");
         }
         return;
     }
 
     if (input.startsWith("preset save ")) {
-        int slotNumber = 0;
-        if (!parseStrictInt(input.substring(12), slotNumber)) {
-            Serial.println("Invalid preset slot (1-5).");
-            return;
-        }
-        int slot = slotNumber - 1;
-        if (slot >= 0 && slot < MAX_PRESET_SLOTS) {
-            Serial.println(settings.savePreset(slot) ? "Preset saved." : "Preset save failed.");
-        } else {
-            Serial.println("Invalid preset slot (1-5).");
-        }
+        uint8_t slot;
+        if (!parsePresetSlot(input.substring(12), slot)) return;
+        Serial.println(settings.savePreset(slot) ? "Preset saved." : "Preset save failed.");
         return;
     }
 

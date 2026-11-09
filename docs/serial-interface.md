@@ -1,6 +1,6 @@
 # Serial interface
 
-When `SERIAL_MONITOR_ENABLE` is `1`, connect at 115200 baud. Enter `help` for commands or `list` for registered settings and their current values. Closed-loop commands and feature-specific setting keys are present only when their feature is compiled. The `wifi` command remains present in non-network builds and reports that Wi-Fi is unavailable.
+When `SERIAL_MONITOR_ENABLE` is `1`, connect at 115200 baud. Enter `help` for commands or `list` for registered settings and their current values. Closed-loop commands and feature-specific setting keys are present only when their feature is compiled. The `wifi` command remains present in non-network builds and reports that Wi-Fi is unavailable. Send one command per line. The maximum command length is 4095 bytes, excluding the line ending.
 
 ## Commands
 
@@ -34,7 +34,7 @@ When `SERIAL_MONITOR_ENABLE` is `1`, connect at 115200 baud. Enter `help` for co
 | `relay test <0-N>` | Activate one output stage in a supported linear build. |
 | `relay test off` | Leave relay test mode. |
 | `diag safety` | Run the non-actuating settings and interlock diagnostic. |
-| `error dump` | Print the error log. |
+| `error dump` | Print the previous and current error logs in order. |
 | `error clear` | Clear the error log. |
 | `f` / `factory reset` | Request factory-reset confirmation. |
 | `factory reset confirm` | Erase settings and restore defaults. The motor must be stopped. |
@@ -66,13 +66,13 @@ These commands are present when `CLOSED_LOOP_SPEED_ENABLE` is `1`.
 
 ### Wi-Fi commands
 
-These operations are available when network support is enabled. In a non-network build, `wifi` and `wifi help` identify Wi-Fi as unavailable. Passwords are never printed by status or configuration commands.
+These operations are available when network support is enabled. In a non-network build, `wifi` and `wifi help` identify Wi-Fi as unavailable. Safe Mode keeps Wi-Fi off, including scans. Quote SSIDs and passwords containing spaces. Passwords are never printed by status or configuration commands.
 
 | Command | Description |
 | :--- | :--- |
 | `wifi help` | List Wi-Fi commands. `wifi` alone has the same effect. |
 | `wifi status` | Show connection state, address, SSID, AP state, MAC address, and RSSI. |
-| `wifi config` | Show saved network settings without passwords. |
+| `wifi config` | Show current network settings without passwords, including staged changes. |
 | `wifi wizard\|setup` | Run guided network setup. |
 | `wifi scan` | Scan for nearby networks. |
 | `wifi connect <ssid> [password]` | Save station credentials, select Station plus setup AP mode, enable DHCP, and reconnect. |
