@@ -27,6 +27,9 @@ bool beginConfiguredDisplayTransport() {
     Wire.setSCL(PIN_I2C0_SCL);
     Wire.begin();
     Wire.setClock(DISPLAY_I2C_CLOCK_HZ);
+    // Allow a full Wire transfer at the configured clock with a bounded wait.
+    Wire.setTimeout(3 + (9000UL * WIRE_BUFFER_SIZE + DISPLAY_I2C_CLOCK_HZ - 1) /
+                         DISPLAY_I2C_CLOCK_HZ, true);
     return true;
 #elif DISPLAY_TRANSPORT == DISPLAY_TRANSPORT_HARDWARE_SPI
     return DISPLAY_SPI_BUS.setSCK(PIN_DISPLAY_SPI_SCK) &&

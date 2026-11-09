@@ -176,7 +176,7 @@ arduino-cli compile --fqbn rp2040:rp2040:pimoroni_pico_plus_2 \
   --build-property 'compiler.cpp.extra_flags=-DDISPLAY_DRIVER=6 -DDISPLAY_TRANSPORT=2 -DDISPLAY_SPI_PORT=0 -DPIN_DISPLAY_SPI_SCK=6 -DPIN_DISPLAY_SPI_MOSI=7' .
 ```
 
-Enabling `CLOSED_LOOP_SPEED_ENABLE=1` in that build intentionally produces a compile-time pin-collision error. Pin checks also cover D/C and every configured CS, reset, and backlight pin.
+Enabling `CLOSED_LOOP_SPEED_ENABLE=1` in that build produces a compile-time pin-collision error. Pin checks also cover D/C and every configured CS, reset, and backlight pin. A PWM backlight must use a different PWM slice from the motor outputs. GP0, GP1, GP16 and GP17 share slice 0. GP2, GP3, GP18 and GP19 share slice 1.
 
 ## Configuration reference
 

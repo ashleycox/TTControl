@@ -34,6 +34,11 @@ public:
         bool ready = hardwareDisplay.begin(SSD1306_SWITCHCAPVCC, DISPLAY_I2C_ADDRESS, true,
                                            DISPLAY_TRANSPORT != DISPLAY_TRANSPORT_I2C);
         if (!ready) return false;
+#if DISPLAY_TRANSPORT == DISPLAY_TRANSPORT_I2C
+        // Adafruit_SSD1306::begin reports allocation success even without an I2C panel.
+        Wire.beginTransmission(DISPLAY_I2C_ADDRESS);
+        if (Wire.endTransmission() != 0) return false;
+#endif
         hardwareDisplay.setRotation(DISPLAY_ROTATION);
         return true;
     }

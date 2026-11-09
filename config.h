@@ -565,6 +565,9 @@
 #if DISPLAY_ROTATION < 0 || DISPLAY_ROTATION > 3
 #error "DISPLAY_ROTATION must be 0, 1, 2, or 3."
 #endif
+#if DISPLAY_TRANSPORT == DISPLAY_TRANSPORT_I2C && DISPLAY_I2C_CLOCK_HZ <= 0
+#error "DISPLAY_I2C_CLOCK_HZ must be positive."
+#endif
 #if DISPLAY_MAX_FPS < 1 || DISPLAY_MAX_FPS > 60
 #error "DISPLAY_MAX_FPS must be between 1 and 60."
 #endif
@@ -737,6 +740,22 @@ static_assert(CLOSED_LOOP_TREND_SIZE > 0 && CLOSED_LOOP_TREND_SIZE <= 64, "Close
 
 // Pin uniqueness checks cover the always-present wiring first, then add checks for feature-gated hardware blocks below.
 #define TT_PIN_ASSERT_DISTINCT(a, b) static_assert((a) != (b), #a " must not share a GPIO with " #b)
+
+#if DISPLAY_DRIVER != DISPLAY_DRIVER_NONE && PIN_DISPLAY_BACKLIGHT >= 0
+// GP16-31 repeat slices 0-7. RP2350B GPIOs above GP31 use slices 8-11.
+#define TT_PWM_SLICE(pin) ((pin) < 32 ? (((pin) >> 1) & 7) : (8 + (((pin) >> 1) & 3)))
+#define TT_ASSERT_BACKLIGHT_SLICE(phase) \
+    static_assert(TT_PWM_SLICE(PIN_DISPLAY_BACKLIGHT) != TT_PWM_SLICE(phase), \
+                  "PIN_DISPLAY_BACKLIGHT must not share a PWM slice with " #phase)
+TT_ASSERT_BACKLIGHT_SLICE(PIN_PWM_PHASE_A);
+TT_ASSERT_BACKLIGHT_SLICE(PIN_PWM_PHASE_B);
+TT_ASSERT_BACKLIGHT_SLICE(PIN_PWM_PHASE_C);
+#if ENABLE_4_CHANNEL_SUPPORT
+TT_ASSERT_BACKLIGHT_SLICE(PIN_PWM_PHASE_D);
+#endif
+#undef TT_ASSERT_BACKLIGHT_SLICE
+#undef TT_PWM_SLICE
+#endif
 
 TT_PIN_ASSERT_DISTINCT(PIN_PWM_PHASE_A, PIN_PWM_PHASE_B);
 TT_PIN_ASSERT_DISTINCT(PIN_PWM_PHASE_A, PIN_PWM_PHASE_C);

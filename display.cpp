@@ -55,7 +55,7 @@ bool DisplayManager::begin() {
 
 bool DisplayManager::frameDue(bool force) const {
     if (force) return true;
-    if (!_powered && capabilities().physicalPanel) return false;
+    if (!_powered && _available) return false;
     const uint32_t frameIntervalMs = (1000UL + DISPLAY_MAX_FPS - 1UL) / DISPLAY_MAX_FPS;
     return millis() - _lastFrameMs >= frameIntervalMs;
 }
