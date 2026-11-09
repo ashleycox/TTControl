@@ -11,10 +11,18 @@
 #include "settings.h"
 #include "motor.h"
 #include "globals.h"
+#include <algorithm>
 
 extern UserInterface ui;
 
 ErrorHandler errorHandler;
+
+namespace {
+constexpr char CURRENT_LOG[] = "/error.log";
+constexpr char PREVIOUS_LOG[] = "/error.bak";
+constexpr size_t MAX_LOG_SIZE = 10240;
+constexpr size_t MAX_LOG_LINE = 200;
+}
 
 ErrorHandler::ErrorHandler() {
     _criticalError = false;
@@ -32,10 +40,8 @@ void ErrorHandler::begin() {
 }
 
 void ErrorHandler::logEvent(ErrorCode code, const char* message) {
-    if (_sessionId == 0) {
-        _sessionId = rp2040.hwrand32();
-        if (_sessionId == 0) _sessionId = micros() ^ (uint32_t)(uintptr_t)this;
-    }
+    begin();
+    if (!message) message = "Unspecified fault";
     // logEvent is for informational boot/runtime entries. It does not trigger UI alerts or motor actions.
     if (SERIAL_MONITOR_ENABLE) {
         Serial.print("ERROR ");
@@ -48,11 +54,12 @@ void ErrorHandler::logEvent(ErrorCode code, const char* message) {
 }
 
 void ErrorHandler::report(ErrorCode code, const char* message, bool critical) {
+    if (!message) message = critical ? "Critical fault" : "Unspecified fault";
     if (critical) {
         // Stop outputs before doing file/UI work so safety action is not delayed by flash or display operations.
         _criticalError = true;
         _criticalCode = code;
-        snprintf(_criticalMessage, sizeof(_criticalMessage), "%s", message ? message : "Critical fault");
+        snprintf(_criticalMessage, sizeof(_criticalMessage), "%s", message);
         motor.emergencyStop();
     }
     
@@ -72,67 +79,87 @@ void ErrorHandler::logToFile(ErrorCode code, const char* message) {
     // Safe Mode is a read-only recovery boot. Keep serial diagnostics available without changing flash contents.
     if (safeModeActive) return;
 
-    // Keep the log bounded. A small log is enough for bench diagnostics and avoids filling the LittleFS partition after repeated warnings.
-    File f = LittleFS.open("/error.log", "r");
+    char line[MAX_LOG_LINE];
+    int length = snprintf(line, sizeof(line), "%08lx,%lu,%d,%.159s\n",
+                          (unsigned long)_sessionId, (unsigned long)hal.getMillis(), code, message);
+    if (length <= 0 || (size_t)length >= sizeof(line)) return;
+
+    File f = LittleFS.open(CURRENT_LOG, "r");
     if (f) {
         size_t size = f.size();
         f.close();
-        
-        // Rotate if > 10KB
-        if (size > 10240) {
-            LittleFS.remove("/error.bak");
-            LittleFS.rename("/error.log", "/error.bak");
-        }
+        // LittleFS can atomically replace the previous log. If rotation
+        // fails, stop appending to avoid exhausting the partition.
+        if (size + (size_t)length > MAX_LOG_SIZE &&
+            !LittleFS.rename(CURRENT_LOG, PREVIOUS_LOG)) return;
     }
 
-    f = LittleFS.open("/error.log", "a");
+    f = LittleFS.open(CURRENT_LOG, "a");
     if (f) {
-        char session[9];
-        snprintf(session, sizeof(session), "%08lx", (unsigned long)_sessionId);
-        f.print(session);
-        f.print(",");
-        f.print(hal.getMillis());
-        f.print(",");
-        f.print(code);
-        f.print(",");
-        f.println(message);
+        f.write((const uint8_t*)line, length);
         f.close();
     }
 }
 
 bool ErrorHandler::clearLogs() {
     if (safeModeActive) return false;
-    bool currentRemoved = !LittleFS.exists("/error.log") || LittleFS.remove("/error.log");
-    bool backupRemoved = !LittleFS.exists("/error.bak") || LittleFS.remove("/error.bak");
+    bool currentRemoved = !LittleFS.exists(CURRENT_LOG) || LittleFS.remove(CURRENT_LOG);
+    bool backupRemoved = !LittleFS.exists(PREVIOUS_LOG) || LittleFS.remove(PREVIOUS_LOG);
     return currentRemoved && backupRemoved;
 }
 
 void ErrorHandler::dumpLog(Stream& out) {
-    // Serial command path: stream bytes directly rather than building a String.
-    File f = LittleFS.open("/error.log", "r");
-    if (!f) {
-        out.println("No log file.");
-        return;
+    bool found = false;
+    for (const char* path : {PREVIOUS_LOG, CURRENT_LOG}) {
+        File f = LittleFS.open(path, "r");
+        if (!f) continue;
+        found = true;
+        uint8_t buffer[128];
+        while (f.available()) {
+            size_t count = f.read(buffer, sizeof(buffer));
+            if (count == 0 || count > sizeof(buffer) || out.write(buffer, count) != count) break;
+        }
+        f.close();
     }
-    
-    while (f.available()) {
-        out.write(f.read());
-    }
-    f.close();
+    if (!found) out.println("No log file.");
 }
 
 void ErrorHandler::getLogLines(std::vector<String>& lines, int maxLines) {
-    // UI/web path: return a capped number of lines so callers can render quickly.
-    File f = LittleFS.open("/error.log", "r");
-    if (!f) return;
-    
-    // Read from the beginning; log rotation keeps the file small.
-    while (f.available() && (int)lines.size() < maxLines) {
-        String line = f.readStringUntil('\n');
-        line.trim();
-        if (line.length() > 0) {
-            lines.push_back(line);
+    if (maxLines <= 0 || lines.size() >= (size_t)maxLines) return;
+
+    // Keep the newest entries from both files in a ring, then put them
+    // in chronological order for callers. Never wait for a missing newline.
+    const size_t start = lines.size();
+    const size_t limit = maxLines - start;
+    size_t next = 0;
+    for (const char* path : {PREVIOUS_LOG, CURRENT_LOG}) {
+        File f = LittleFS.open(path, "r");
+        if (!f) continue;
+        char line[MAX_LOG_LINE];
+        size_t length = 0;
+        uint8_t buffer[128];
+        while (f.available()) {
+            size_t count = f.read(buffer, sizeof(buffer));
+            if (count == 0 || count > sizeof(buffer)) break;
+            for (size_t i = 0; i < count; i++) {
+                char c = buffer[i];
+                if (c == '\n') {
+                    if (length > 0 && length < sizeof(line)) {
+                        if (line[length - 1] == '\r') length--;
+                        line[length] = '\0';
+                        if (lines.size() < (size_t)maxLines) lines.emplace_back(line);
+                        else lines[start + next] = line;
+                        next = (next + 1) % limit;
+                    }
+                    length = 0;
+                } else if (length < sizeof(line)) {
+                    line[length++] = c;
+                }
+            }
         }
+        f.close();
     }
-    f.close();
+    if (lines.size() == (size_t)maxLines) {
+        std::rotate(lines.begin() + start, lines.begin() + start + next, lines.end());
+    }
 }

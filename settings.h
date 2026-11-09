@@ -26,16 +26,17 @@ public:
     Settings();
     
     void begin();
-    void load();
+    bool load(bool fallbackToDefaults = true);
     /*
      * rollbackProtected saves the current file as known-good and marks the next
      * boot as a candidate; setup clears the marker only after waveform buffers
      * are successfully running.
      */
     bool save(bool verbose = false, bool rollbackProtected = false);
+    bool saveRuntimeState();
     bool resetDefaults();
     bool factoryReset();
-    void markBootSuccessful();
+    bool markBootSuccessful();
     bool rollbackWasApplied() const { return _rollbackApplied; }
     
     // Direct mutable access is used throughout the firmware. Call normalize() after batch edits from serial/web/menu code before applying settings.
@@ -81,7 +82,7 @@ private:
     
     void validate();
     void setDefaults();
-    void handlePendingRollback();
+    bool handlePendingRollback();
     
     // Internal helpers. Preset slots use the same blob format as global settings but a different file magic so the two cannot be accidentally interchanged.
     bool saveToSlot(uint8_t slot); // Legacy wrapper

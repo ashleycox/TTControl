@@ -18,7 +18,7 @@ The current `SETTINGS_SCHEMA_VERSION` is defined in `config.h`. Known older layo
 
 ## Save and boot confirmation
 
-An explicit settings save keeps the previous bootable configuration in `/settings_good.bin` and marks the new settings as pending. On the next boot, the new file is confirmed only after Core 1 has started servicing waveform buffers. If the pending boot fails before confirmation, the following boot restores the known-good file and records `ERR_SETTINGS_ROLLBACK`.
+A protected settings save keeps the previous bootable configuration in `/settings_good.bin` and marks the new settings as pending. Further saves before reboot retain the same known-good copy. On the next boot, the new file is confirmed only after Core 1 is servicing waveform buffers. If the pending boot fails before confirmation, the following boot restores the known-good file and records `ERR_SETTINGS_ROLLBACK`. Automatic speed and runtime saves update only those two values in the stored configuration.
 
 This protects against a validly written but unusable configuration. It does not replace the hardware interlocks described in [Output configuration](output-configuration.md).
 
@@ -41,7 +41,7 @@ Loading a preset does not replace:
 - Current speed selection.
 - Network settings or credentials.
 
-JSON import accepts the current preset layout. Older single-value closed-loop tuning keys remain accepted and are copied to all three speed records. Import validates the data before replacing a slot.
+JSON import accepts the current preset layout. Older shared closed-loop tuning keys are applied to all three speed records when no per-speed tuning array is supplied. Omitted values retain their previous settings. Import validates the data before replacing a slot.
 
 The relevant local-display actions are listed in [User interface](user-interface.md), and command-line import and export are listed in [Serial interface](serial-interface.md).
 
@@ -53,7 +53,7 @@ Preset import and full-backup import are different operations. A preset is porta
 
 ## Factory reset
 
-Factory reset requires confirmation and will not run while the motor is moving. The firmware forces output off before formatting LittleFS, then restores defaults.
+Factory reset requires confirmation and will not run while the motor is moving. The firmware forces output off before formatting LittleFS, then restores defaults. A failed mount leaves the existing partition untouched and starts the firmware with RAM defaults. On a new, unformatted partition, run a confirmed factory reset to initialise persistent storage.
 
 ## Safe Mode
 

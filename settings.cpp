@@ -382,6 +382,16 @@ void copyGlobalClosedLoopTuningToSpeeds(GlobalSettings& data) {
     }
 }
 
+template <typename T>
+void importLegacyTuning(JsonVariantConst value, GlobalSettings& target, T GlobalSettings::*legacy,
+                        T ClosedLoopSpeedTuning::*perSpeed, bool updateSpeeds) {
+    if (!value.is<T>()) return;
+    target.*legacy = value.as<T>();
+    if (updateSpeeds) {
+        for (auto& tuning : target.closedLoopTuning) tuning.*perSpeed = target.*legacy;
+    }
+}
+
 void setClosedLoopAdvancedDefaults(GlobalSettings& data) {
     // Defaults for fields added after the initial closed-loop feature. Keeping these separate makes migrations easier to read.
     data.closedLoopControlMode = CLOSED_LOOP_CONTROL_CORRECT;
@@ -844,9 +854,9 @@ bool readSettingsBlob(const char* path, uint32_t magic, GlobalSettings& target, 
         f.close();
 
         uint32_t crc = settingsCrc32((const uint8_t*)&candidate, GLOBAL_SETTINGS_STORAGE_SIZE);
-        if (crc != header.crc32) return false;
+        if (crc != header.crc32 || candidate.schemaVersion != header.schemaVersion) return false;
 
-        target = candidate;
+        memcpy(&target, &candidate, sizeof(target));
         return true;
     }
 
@@ -964,7 +974,7 @@ bool readSettingsBlob(const char* path, uint32_t magic, GlobalSettings& target, 
 bool loadSettingsBlob(const char* path, uint32_t magic, GlobalSettings& target, bool* migrated = nullptr) {
     if (readSettingsBlob(path, magic, target, migrated)) return true;
 
-    // A failed primary read falls back to the previous backup created by the atomic writer below.
+    // Recover backups left by an interrupted save on older firmware.
     char backupPath[40];
     if (makeSidecarPath(path, ".bak", backupPath, sizeof(backupPath))) {
         return readSettingsBlob(backupPath, magic, target, migrated);
@@ -974,12 +984,7 @@ bool loadSettingsBlob(const char* path, uint32_t magic, GlobalSettings& target, 
 
 bool writeSettingsBlob(const char* path, uint32_t magic, const GlobalSettings& source) {
     char tmpPath[40];
-    char backupPath[40];
     if (!makeSidecarPath(path, ".tmp", tmpPath, sizeof(tmpPath))) return false;
-    if (!makeSidecarPath(path, ".bak", backupPath, sizeof(backupPath))) return false;
-
-    // Write to a temp file first, then rename the current file to .bak, then promote the temp file. This avoids leaving no readable copy after reset.
-    LittleFS.remove(tmpPath);
 
     File f = LittleFS.open(tmpPath, "w");
     if (!f) return false;
@@ -996,59 +1001,47 @@ bool writeSettingsBlob(const char* path, uint32_t magic, const GlobalSettings& s
     ok = ok && f.write((const uint8_t*)&source, GLOBAL_SETTINGS_STORAGE_SIZE) == GLOBAL_SETTINGS_STORAGE_SIZE;
     f.close();
 
-    if (!ok) {
+    // File::close() cannot report a failed flash sync. Check the completed
+    // file before LittleFS atomically replaces the destination.
+    GlobalSettings verified;
+    bool migrated = false;
+    if (!ok || !readSettingsBlob(tmpPath, magic, verified, &migrated) ||
+        migrated || memcmp(&source, &verified, sizeof(source)) != 0 ||
+        !LittleFS.rename(tmpPath, path)) {
         LittleFS.remove(tmpPath);
         return false;
     }
-
-    LittleFS.remove(backupPath);
-    bool hadOriginal = LittleFS.exists(path);
-    if (hadOriginal && !LittleFS.rename(path, backupPath)) {
-        LittleFS.remove(tmpPath);
-        return false;
-    }
-
-    if (!LittleFS.rename(tmpPath, path)) {
-        if (hadOriginal) LittleFS.rename(backupPath, path);
-        LittleFS.remove(tmpPath);
-        return false;
-    }
-
-    if (hadOriginal) LittleFS.remove(backupPath);
     return true;
 }
 
-uint8_t readBootMarkerState() {
-    File f = LittleFS.open(SETTINGS_BOOT_MARKER_FILE, "r");
+uint8_t readBootMarkerState(const char* path = SETTINGS_BOOT_MARKER_FILE) {
+    File f = LittleFS.open(path, "r");
     if (!f) return SETTINGS_BOOT_NONE;
 
     SettingsBootMarker marker;
-    bool ok = f.read((uint8_t*)&marker, sizeof(marker)) == sizeof(marker);
+    bool ok = f.size() == sizeof(marker) &&
+              f.read((uint8_t*)&marker, sizeof(marker)) == sizeof(marker);
     f.close();
 
     if (!ok ||
         marker.magic != SETTINGS_BOOT_MARKER_MAGIC ||
         marker.version != SETTINGS_BOOT_MARKER_VERSION ||
         marker.state > SETTINGS_BOOT_BOOTING) {
-        LittleFS.remove(SETTINGS_BOOT_MARKER_FILE);
         return SETTINGS_BOOT_NONE;
     }
 
-    // CRC is calculated with crc32 cleared so random marker files are ignored.
     uint32_t storedCrc = marker.crc32;
     marker.crc32 = 0;
     if (settingsCrc32((const uint8_t*)&marker, sizeof(marker)) != storedCrc) {
-        LittleFS.remove(SETTINGS_BOOT_MARKER_FILE);
         return SETTINGS_BOOT_NONE;
     }
-
     return marker.state;
 }
 
 bool writeBootMarkerState(uint8_t state) {
     if (state == SETTINGS_BOOT_NONE) {
-        LittleFS.remove(SETTINGS_BOOT_MARKER_FILE);
-        return true;
+        return !LittleFS.exists(SETTINGS_BOOT_MARKER_FILE) ||
+               LittleFS.remove(SETTINGS_BOOT_MARKER_FILE);
     }
 
     SettingsBootMarker marker;
@@ -1058,12 +1051,19 @@ bool writeBootMarkerState(uint8_t state) {
     marker.state = state;
     marker.crc32 = settingsCrc32((const uint8_t*)&marker, sizeof(marker));
 
-    File f = LittleFS.open(SETTINGS_BOOT_MARKER_FILE, "w");
+    char tmpPath[40];
+    if (!makeSidecarPath(SETTINGS_BOOT_MARKER_FILE, ".tmp", tmpPath, sizeof(tmpPath))) return false;
+    File f = LittleFS.open(tmpPath, "w");
     if (!f) return false;
     bool ok = f.write((const uint8_t*)&marker, sizeof(marker)) == sizeof(marker);
     f.close();
-    if (!ok) LittleFS.remove(SETTINGS_BOOT_MARKER_FILE);
-    return ok;
+
+    if (!ok || readBootMarkerState(tmpPath) != state ||
+        !LittleFS.rename(tmpPath, SETTINGS_BOOT_MARKER_FILE)) {
+        LittleFS.remove(tmpPath);
+        return false;
+    }
+    return true;
 }
 }
 
@@ -1085,16 +1085,16 @@ bool Settings::saveToSlot(uint8_t slot, const GlobalSettings& source) {
 }
 
 bool Settings::renamePreset(uint8_t slot, const char* name) {
-    if (safeModeActive) return false;
-    if (slot >= MAX_PRESET_SLOTS || !name) return false;
-    char previous[17];
-    memcpy(previous, _data.presetNames[slot], sizeof(previous));
-    // Names are fixed width in GlobalSettings; truncate rather than resizing the persisted struct.
-    strncpy(_data.presetNames[slot], name, 16);
-    _data.presetNames[slot][16] = 0; // Ensure null termination
-    if (save()) return true;
-    memcpy(_data.presetNames[slot], previous, sizeof(previous));
-    return false;
+    if (safeModeActive || slot >= MAX_PRESET_SLOTS || !name) return false;
+
+    GlobalSettings stored;
+    if (!loadSettingsBlob(_filename, SETTINGS_FILE_MAGIC, stored)) return false;
+    // Save just the directory change, leaving any unsaved tuning in RAM.
+    strncpy(stored.presetNames[slot], name, 16);
+    stored.presetNames[slot][16] = 0;
+    if (!writeSettingsBlob(_filename, SETTINGS_FILE_MAGIC, stored)) return false;
+    memcpy(_data.presetNames[slot], stored.presetNames[slot], sizeof(stored.presetNames[slot]));
+    return true;
 }
 
 void Settings::resetSessionRuntime() {
@@ -1106,7 +1106,7 @@ bool Settings::resetTotalRuntime() {
     if (safeModeActive) return false;
     uint32_t previous = _data.totalRuntime;
     _data.totalRuntime = 0;
-    if (save()) return true;
+    if (saveRuntimeState()) return true;
     _data.totalRuntime = previous;
     return false;
 }
@@ -1119,8 +1119,9 @@ Settings::Settings() {
 }
 
 void Settings::begin() {
-    // Check Hardware Safe Mode Flag before any formatting or writes.
-    extern bool safeModeActive;
+    // The Arduino core normally formats LittleFS after a failed mount.
+    // Preserve the existing partition until the user explicitly resets it.
+    LittleFS.setConfig(LittleFSConfig(false));
     if (safeModeActive) {
         if (SERIAL_MONITOR_ENABLE) Serial.println("HARDWARE SAFE MODE ENGAGED. Bypassing Flash Load.");
         if (!LittleFS.begin()) {
@@ -1150,60 +1151,61 @@ void Settings::begin() {
         return;
     }
 
-    handlePendingRollback();
-    load(); // Normal operation
+    if (!handlePendingRollback()) load();
 
     _lastRuntimeUpdate = millis();
 }
 
-void Settings::handlePendingRollback() {
-    // If a protected settings save reached BOOTING but never got confirmed, the previous known-good file is restored before normal load.
+bool Settings::handlePendingRollback() {
     uint8_t markerState = readBootMarkerState();
-    if (markerState == SETTINGS_BOOT_BOOTING) {
-        GlobalSettings knownGood;
-        if (loadSettingsBlob(SETTINGS_KNOWN_GOOD_FILE, SETTINGS_FILE_MAGIC, knownGood)) {
-            if (writeSettingsBlob(_filename, SETTINGS_FILE_MAGIC, knownGood)) {
-                _rollbackApplied = true;
-                errorHandler.logEvent(ERR_SETTINGS_ROLLBACK, "Unconfirmed settings boot rolled back to known-good settings");
-            } else {
-                errorHandler.logEvent(ERR_SETTINGS_ROLLBACK, "Rollback requested but settings restore failed");
-            }
-        } else {
-            errorHandler.logEvent(ERR_SETTINGS_ROLLBACK, "Rollback requested but no known-good settings were available");
-        }
-        writeBootMarkerState(SETTINGS_BOOT_NONE);
-        return;
+    if (markerState == SETTINGS_BOOT_NONE) return false;
+    if (markerState == SETTINGS_BOOT_PENDING && writeBootMarkerState(SETTINGS_BOOT_BOOTING)) {
+        _bootCandidateActive = true;
+        return false;
     }
 
-    if (markerState == SETTINGS_BOOT_PENDING) {
-        // First boot after a protected save: mark it as BOOTING. Core 0 will clear this only after Core 1 has filled a waveform buffer.
-        _bootCandidateActive = true;
-        writeBootMarkerState(SETTINGS_BOOT_BOOTING);
-    }
+    // Use the known-good settings immediately if the candidate failed a boot
+    // or cannot be marked as in progress. Keep the marker if recovery cannot
+    // be saved so the next boot retries instead of loading the candidate.
+    bool foundKnownGood = loadSettingsBlob(SETTINGS_KNOWN_GOOD_FILE, SETTINGS_FILE_MAGIC, _data);
+    if (!foundKnownGood) setDefaults();
+    validate();
+    _rollbackApplied = true;
+    bool restored = writeSettingsBlob(_filename, SETTINGS_FILE_MAGIC, _data) &&
+                    writeBootMarkerState(SETTINGS_BOOT_NONE);
+    errorHandler.logEvent(ERR_SETTINGS_ROLLBACK, !restored
+        ? "Rollback settings loaded into RAM; flash recovery will be retried"
+        : foundKnownGood ? "Unconfirmed settings rolled back to the known-good copy"
+                         : "No known-good settings found; rolled back to defaults");
+    return true;
 }
 
-void Settings::load() {
-    if (safeModeActive) {
-        setDefaults();
-        _lastRuntimeUpdate = millis();
-        return;
-    }
+bool Settings::load(bool fallbackToDefaults) {
+    if (safeModeActive) return false;
     GlobalSettings loaded;
     bool migrated = false;
     if (loadSettingsBlob(_filename, SETTINGS_FILE_MAGIC, loaded, &migrated)) {
         _data = loaded;
         if (SERIAL_MONITOR_ENABLE) Serial.println("Settings loaded.");
         validate();
-        if (migrated) {
+        if (migrated && fallbackToDefaults) {
             // Save migrated data back in the current schema so future boots take the fast path.
             if (SERIAL_MONITOR_ENABLE) Serial.println("Settings migrated.");
             save(false);
         }
-        return;
+        return true;
     }
 
-    if (SERIAL_MONITOR_ENABLE) Serial.println("Settings not found or invalid. Using defaults.");
-    resetDefaults();
+    if (fallbackToDefaults) {
+        if (SERIAL_MONITOR_ENABLE) Serial.println("Settings not found or invalid. Using defaults.");
+        setDefaults();
+        // Keep incompatible or damaged files available for recovery.
+        char backupPath[40];
+        if (!LittleFS.exists(_filename) &&
+            makeSidecarPath(_filename, ".bak", backupPath, sizeof(backupPath)) &&
+            !LittleFS.exists(backupPath)) save();
+    }
+    return false;
 }
 
 bool Settings::save(bool verbose, bool rollbackProtected) {
@@ -1212,47 +1214,55 @@ bool Settings::save(bool verbose, bool rollbackProtected) {
         return false;
     }
     if (rollbackProtected) {
-        // Preserve a known-good copy before writing the candidate settings file.
-        GlobalSettings knownGood;
-        bool knownGoodSaved;
-        if (loadSettingsBlob(_filename, SETTINGS_FILE_MAGIC, knownGood)) {
-            knownGoodSaved = writeSettingsBlob(SETTINGS_KNOWN_GOOD_FILE, SETTINGS_FILE_MAGIC, knownGood);
-        } else {
-            knownGoodSaved = writeSettingsBlob(SETTINGS_KNOWN_GOOD_FILE, SETTINGS_FILE_MAGIC, _data);
-        }
-        if (!knownGoodSaved) {
-            if (verbose) Serial.println("Failed to preserve known-good settings.");
-            return false;
-        }
-    }
-
-    if (writeSettingsBlob(_filename, SETTINGS_FILE_MAGIC, _data)) {
-        if (rollbackProtected) {
-            _bootCandidateActive = true;
-            if (!writeBootMarkerState(SETTINGS_BOOT_PENDING)) {
-                if (verbose) Serial.println("Settings saved without rollback marker.");
+        uint8_t markerState = readBootMarkerState();
+        if (markerState == SETTINGS_BOOT_NONE) {
+            GlobalSettings knownGood;
+            if (!loadSettingsBlob(_filename, SETTINGS_FILE_MAGIC, knownGood)) {
+                Settings defaults;
+                defaults.setDefaults();
+                knownGood = defaults.get();
+            }
+            if (!writeSettingsBlob(SETTINGS_KNOWN_GOOD_FILE, SETTINGS_FILE_MAGIC, knownGood)) {
+                if (verbose) Serial.println("Could not preserve the known-good settings.");
                 return false;
             }
         }
-        if (verbose) Serial.println("Settings saved.");
-        return true;
-    } else {
-        if (verbose) Serial.println("Failed to save settings.");
+
+        // Arm rollback before replacing the candidate. Additional saves
+        // retain the same known-good copy until a candidate boot succeeds.
+        if (markerState != SETTINGS_BOOT_PENDING && !writeBootMarkerState(SETTINGS_BOOT_PENDING)) {
+            if (verbose) Serial.println("Could not arm settings rollback.");
+            return false;
+        }
+        _bootCandidateActive = false;
+    }
+
+    if (!writeSettingsBlob(_filename, SETTINGS_FILE_MAGIC, _data)) {
+        if (verbose) Serial.println("Could not save settings.");
         return false;
     }
+    if (verbose) Serial.println("Settings saved.");
+    return true;
 }
 
-void Settings::markBootSuccessful() {
-    if (safeModeActive) return;
-    // Called after Core 1 fills a waveform buffer. At that point the current settings have survived enough of boot to become the new known-good copy.
-    uint8_t markerState = readBootMarkerState();
-    if (markerState == SETTINGS_BOOT_NONE && !_bootCandidateActive) return;
+bool Settings::saveRuntimeState() {
+    if (safeModeActive) return false;
 
-    if (writeSettingsBlob(SETTINGS_KNOWN_GOOD_FILE, SETTINGS_FILE_MAGIC, _data)) {
-        writeBootMarkerState(SETTINGS_BOOT_NONE);
-        _bootCandidateActive = false;
-        if (SERIAL_MONITOR_ENABLE) Serial.println("Settings boot confirmed.");
-    }
+    GlobalSettings stored;
+    if (!loadSettingsBlob(_filename, SETTINGS_FILE_MAGIC, stored)) return false;
+    if (stored.currentSpeed == _data.currentSpeed && stored.totalRuntime == _data.totalRuntime) return true;
+    stored.currentSpeed = _data.currentSpeed;
+    stored.totalRuntime = _data.totalRuntime;
+    return writeSettingsBlob(_filename, SETTINGS_FILE_MAGIC, stored);
+}
+
+bool Settings::markBootSuccessful() {
+    if (safeModeActive || !_bootCandidateActive) return true;
+    if (!writeBootMarkerState(SETTINGS_BOOT_NONE)) return false;
+
+    _bootCandidateActive = false;
+    if (SERIAL_MONITOR_ENABLE) Serial.println("Settings boot confirmed.");
+    return true;
 }
 
 bool Settings::resetDefaults() {
@@ -1261,7 +1271,6 @@ bool Settings::resetDefaults() {
         return false;
     }
     setDefaults();
-    writeBootMarkerState(SETTINGS_BOOT_NONE);
     return save();
 }
 
@@ -1271,7 +1280,7 @@ bool Settings::factoryReset() {
         return false;
     }
     // Format filesystem to clear all settings, presets, logs, and boot markers.
-    if (!LittleFS.format()) return false;
+    if (!LittleFS.format() || !LittleFS.begin()) return false;
     _rollbackApplied = false;
     _bootCandidateActive = false;
     return resetDefaults();
@@ -1300,7 +1309,7 @@ void Settings::validate() {
     // Current storage is strict: any schema mismatch that was not handled by a migration path resets to defaults rather than guessing field layout.
     if (_data.schemaVersion != SETTINGS_SCHEMA_VERSION) {
         if (SERIAL_MONITOR_ENABLE) Serial.println("Schema mismatch. Resetting defaults.");
-        resetDefaults();
+        setDefaults();
     }
 
     _data.brakeDuration = finiteOr(_data.brakeDuration, 2.0f);
@@ -1571,8 +1580,12 @@ void Settings::validate() {
 
         // Normalize phase offsets to one full cycle so DDS phase conversion does not depend on callers wrapping values before saving.
         for(int p=0; p<4; p++) {
-            while(_data.speeds[i].phaseOffset[p] >= 360.0) _data.speeds[i].phaseOffset[p] -= 360.0;
-            while(_data.speeds[i].phaseOffset[p] < 0.0) _data.speeds[i].phaseOffset[p] += 360.0;
+            float& phase = _data.speeds[i].phaseOffset[p];
+            if (phase < 0.0f || phase >= 360.0f) {
+                phase = fmodf(phase, 360.0f);
+                if (phase < 0.0f) phase += 360.0f;
+                if (phase >= 360.0f) phase = 0.0f;
+            }
         }
     }
 }
@@ -1737,13 +1750,15 @@ bool Settings::resetPreset(uint8_t slot) {
 
     char path[32];
     snprintf(path, sizeof(path), "/preset_%d.bin", slot);
+    // Remove the legacy fallback first so a cleared slot cannot reappear.
+    char backupPath[40];
+    if (!makeSidecarPath(path, ".bak", backupPath, sizeof(backupPath))) return false;
+    if (LittleFS.exists(backupPath) && !LittleFS.remove(backupPath)) return false;
     if (LittleFS.exists(path) && !LittleFS.remove(path)) return false;
-    char sidecar[40];
-    if (makeSidecarPath(path, ".bak", sidecar, sizeof(sidecar))) LittleFS.remove(sidecar);
-    if (makeSidecarPath(path, ".tmp", sidecar, sizeof(sidecar))) LittleFS.remove(sidecar);
-    // Reset name to default in the preset directory.
-    snprintf(_data.presetNames[slot], 17, "Preset %d", slot + 1);
-    return save();
+
+    char defaultName[17];
+    snprintf(defaultName, sizeof(defaultName), "Preset %d", slot + 1);
+    return renamePreset(slot, defaultName);
 }
 
 const char* Settings::getPresetName(uint8_t slot) {
@@ -1782,6 +1797,9 @@ bool Settings::exportPresetToJSON(uint8_t slot, String& outStr) {
     doc["gainSlew"] = target.gainSlewPercentPerSecond;
     doc["maxAmp"] = target.maxAmplitude;
     doc["ssCurve"] = target.softStartCurve;
+    doc["smooth"] = target.smoothSwitching;
+    doc["swDur"] = target.switchRampDuration;
+    doc["ramp"] = target.rampType;
     doc["vfBlend"] = target.vfBlend;
     doc["vfLF"] = target.vfLowFreq;
     doc["vfLL"] = target.vfLowLevel;
@@ -1881,12 +1899,13 @@ bool Settings::exportPresetToJSON(uint8_t slot, String& outStr) {
         spd["fir"] = target.speeds[i].firProfile;
     }
 
-    serializeJson(doc, outStr);
-    return true;
+    if (doc.overflowed()) return false;
+    size_t length = measureJson(doc);
+    return serializeJson(doc, outStr) == length && outStr.length() == length;
 }
 
 bool Settings::importPresetFromJSON(uint8_t slot, const String& jsonStr) {
-    if (slot >= MAX_PRESET_SLOTS) return false;
+    if (safeModeActive || slot >= MAX_PRESET_SLOTS) return false;
 
     JsonDocument doc;
     DeserializationError error = deserializeJson(doc, jsonStr);
@@ -1898,6 +1917,7 @@ bool Settings::importPresetFromJSON(uint8_t slot, const String& jsonStr) {
         }
         return false;
     }
+    if (!doc.is<JsonObject>()) return false;
 
     GlobalSettings target;
     // Base imports on the existing slot, or current config if the slot is empty, so omitted keys keep their previous values.
@@ -1912,6 +1932,9 @@ bool Settings::importPresetFromJSON(uint8_t slot, const String& jsonStr) {
     if (doc["gainSlew"].is<float>()) target.gainSlewPercentPerSecond = doc["gainSlew"].as<float>();
     if (doc["maxAmp"].is<uint8_t>()) target.maxAmplitude = doc["maxAmp"].as<uint8_t>();
     if (doc["ssCurve"].is<uint8_t>()) target.softStartCurve = doc["ssCurve"].as<uint8_t>();
+    if (doc["smooth"].is<bool>()) target.smoothSwitching = doc["smooth"].as<bool>();
+    if (doc["swDur"].is<uint8_t>()) target.switchRampDuration = doc["swDur"].as<uint8_t>();
+    if (doc["ramp"].is<uint8_t>()) target.rampType = doc["ramp"].as<uint8_t>();
     if (doc["vfBlend"].is<uint8_t>()) target.vfBlend = doc["vfBlend"].as<uint8_t>();
     if (doc["vfLF"].is<float>()) target.vfLowFreq = doc["vfLF"].as<float>();
     if (doc["vfLL"].is<uint8_t>()) target.vfLowLevel = doc["vfLL"].as<uint8_t>();
@@ -1937,23 +1960,26 @@ bool Settings::importPresetFromJSON(uint8_t slot, const String& jsonStr) {
     if (doc["clEng"].is<uint16_t>()) target.closedLoopEngageDelayMs = doc["clEng"].as<uint16_t>();
     if (doc["clUpd"].is<uint16_t>()) target.closedLoopUpdateIntervalMs = doc["clUpd"].as<uint16_t>();
     if (doc["clAlpha"].is<float>()) target.closedLoopFilterAlpha = doc["clAlpha"].as<float>();
-    bool oldClosedLoopTuningImported = false;
-    if (doc["clDbnd"].is<float>()) { target.closedLoopDeadbandRpm = doc["clDbnd"].as<float>(); oldClosedLoopTuningImported = true; }
-    if (doc["clLock"].is<float>()) { target.closedLoopLockToleranceRpm = doc["clLock"].as<float>(); oldClosedLoopTuningImported = true; }
-    if (doc["clLockMs"].is<uint16_t>()) { target.closedLoopLockTimeMs = doc["clLockMs"].as<uint16_t>(); oldClosedLoopTuningImported = true; }
-    if (doc["clKp"].is<float>()) { target.closedLoopKp = doc["clKp"].as<float>(); oldClosedLoopTuningImported = true; }
-    if (doc["clKi"].is<float>()) { target.closedLoopKi = doc["clKi"].as<float>(); oldClosedLoopTuningImported = true; }
-    if (doc["clKd"].is<float>()) { target.closedLoopKd = doc["clKd"].as<float>(); oldClosedLoopTuningImported = true; }
-    if (doc["clILim"].is<float>()) { target.closedLoopIntegralLimitHz = doc["clILim"].as<float>(); oldClosedLoopTuningImported = true; }
-    if (doc["clCLim"].is<float>()) { target.closedLoopCorrectionLimitHz = doc["clCLim"].as<float>(); oldClosedLoopTuningImported = true; }
-    if (doc["clSlew"].is<float>()) { target.closedLoopSlewLimitHzPerSec = doc["clSlew"].as<float>(); oldClosedLoopTuningImported = true; }
+    JsonArray clTune = doc["clTune"].as<JsonArray>();
+    const bool legacyOnly = clTune.isNull();
+    // Older exports applied shared tuning to all speeds. Import only the
+    // supplied legacy values, leaving other per-speed tuning intact.
+    importLegacyTuning(doc["clDbnd"], target, &GlobalSettings::closedLoopDeadbandRpm, &ClosedLoopSpeedTuning::deadbandRpm, legacyOnly);
+    importLegacyTuning(doc["clLock"], target, &GlobalSettings::closedLoopLockToleranceRpm, &ClosedLoopSpeedTuning::lockToleranceRpm, legacyOnly);
+    importLegacyTuning(doc["clLockMs"], target, &GlobalSettings::closedLoopLockTimeMs, &ClosedLoopSpeedTuning::lockTimeMs, legacyOnly);
+    importLegacyTuning(doc["clKp"], target, &GlobalSettings::closedLoopKp, &ClosedLoopSpeedTuning::kp, legacyOnly);
+    importLegacyTuning(doc["clKi"], target, &GlobalSettings::closedLoopKi, &ClosedLoopSpeedTuning::ki, legacyOnly);
+    importLegacyTuning(doc["clKd"], target, &GlobalSettings::closedLoopKd, &ClosedLoopSpeedTuning::kd, legacyOnly);
+    importLegacyTuning(doc["clILim"], target, &GlobalSettings::closedLoopIntegralLimitHz, &ClosedLoopSpeedTuning::integralLimitHz, legacyOnly);
+    importLegacyTuning(doc["clCLim"], target, &GlobalSettings::closedLoopCorrectionLimitHz, &ClosedLoopSpeedTuning::correctionLimitHz, legacyOnly);
+    importLegacyTuning(doc["clSlew"], target, &GlobalSettings::closedLoopSlewLimitHzPerSec, &ClosedLoopSpeedTuning::slewLimitHzPerSec, legacyOnly);
     if (doc["clDrop"].is<uint8_t>()) target.closedLoopDropoutAction = doc["clDrop"].as<uint8_t>();
     if (doc["clReqSig"].is<bool>()) target.closedLoopRequireSignalBeforeEngage = doc["clReqSig"].as<bool>();
     if (doc["clReqNear"].is<bool>()) target.closedLoopRequireNearTargetBeforeEngage = doc["clReqNear"].as<bool>();
     if (doc["clEngTol"].is<float>()) target.closedLoopEngageToleranceRpm = doc["clEngTol"].as<float>();
     if (doc["clRamp"].is<uint8_t>()) target.closedLoopRampMode = doc["clRamp"].as<uint8_t>();
-    if (doc["clRampKp"].is<float>()) { target.closedLoopRampKp = doc["clRampKp"].as<float>(); oldClosedLoopTuningImported = true; }
-    if (doc["clRampLim"].is<float>()) { target.closedLoopRampCorrectionLimitHz = doc["clRampLim"].as<float>(); oldClosedLoopTuningImported = true; }
+    importLegacyTuning(doc["clRampKp"], target, &GlobalSettings::closedLoopRampKp, &ClosedLoopSpeedTuning::rampKp, legacyOnly);
+    importLegacyTuning(doc["clRampLim"], target, &GlobalSettings::closedLoopRampCorrectionLimitHz, &ClosedLoopSpeedTuning::rampCorrectionLimitHz, legacyOnly);
     if (doc["clPitchMode"].is<uint8_t>()) target.closedLoopPitchTargetMode = doc["clPitchMode"].as<uint8_t>();
     if (doc["clPitchSlew"].is<float>()) target.closedLoopPitchSlewRpmPerSec = doc["clPitchSlew"].as<float>();
     if (doc["clPitchReset"].is<float>()) target.closedLoopPitchResetThresholdRpm = doc["clPitchReset"].as<float>();
@@ -1966,8 +1992,7 @@ bool Settings::importPresetFromJSON(uint8_t slot, const String& jsonStr) {
     if (doc["clLockAct"].is<uint8_t>()) target.closedLoopLockTimeoutAction = doc["clLockAct"].as<uint8_t>();
     if (doc["clAmpRec"].is<uint8_t>()) target.closedLoopAmpRecoveryMode = doc["clAmpRec"].as<uint8_t>();
     if (doc["clAmpRecMs"].is<uint16_t>()) target.closedLoopAmpRecoveryDelayMs = doc["clAmpRecMs"].as<uint16_t>();
-    JsonArray clTune = doc["clTune"].as<JsonArray>();
-    if (!clTune.isNull()) {
+    if (!legacyOnly) {
         // New preset format stores closed-loop tuning per speed.
         for (size_t i = 0; i < 3 && i < clTune.size(); i++) {
             JsonObject tune = clTune[i].as<JsonObject>();
@@ -1985,9 +2010,6 @@ bool Settings::importPresetFromJSON(uint8_t slot, const String& jsonStr) {
             if (tune["rKp"].is<float>()) t.rampKp = tune["rKp"].as<float>();
             if (tune["rLim"].is<float>()) t.rampCorrectionLimitHz = tune["rLim"].as<float>();
         }
-    } else if (oldClosedLoopTuningImported) {
-        // Older preset exports stored one closed-loop tuning block. Apply it to all speeds so imports preserve old behavior.
-        copyGlobalClosedLoopTuningToSpeeds(target);
     }
 
     if (doc["brkMd"].is<uint8_t>()) target.brakeMode = doc["brkMd"].as<uint8_t>();
@@ -2051,7 +2073,7 @@ void Settings::updateRuntime() {
     uint32_t now = millis();
     if (now - _lastRuntimeUpdate >= 1000) {
         uint32_t seconds = (now - _lastRuntimeUpdate) / 1000;
-        _lastRuntimeUpdate = now;
+        _lastRuntimeUpdate += seconds * 1000;
         _sessionRuntime += seconds;
         _data.totalRuntime += seconds;
     }
