@@ -122,6 +122,7 @@ private:
     // Runtime state mirrors Wi-Fi library state but avoids calling Wi-Fi APIs from every dashboard/status query.
     bool _loaded;
     bool _apActive;
+    bool _apOpen;
     bool _staStarted;
     bool _ecoStandbySuspended;
     bool _deviceUnlocked;

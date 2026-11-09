@@ -46,6 +46,48 @@ bool makeNetworkSidecarPath(const char* path, const char* suffix, char* out, siz
     return written > 0 && (size_t)written < outSize;
 }
 
+bool hasValidNetworkLayout(const NetworkConfig& config, size_t size) {
+    if (config.magic != NETWORK_CONFIG_MAGIC || size > sizeof(config)) return false;
+    const uint8_t* data = reinterpret_cast<const uint8_t*>(&config);
+    const size_t boolOffsets[] = {
+        offsetof(NetworkConfig, enabled), offsetof(NetworkConfig, dhcp),
+        offsetof(NetworkConfig, apFallback), offsetof(NetworkConfig, readOnlyMode),
+        offsetof(NetworkConfig, hiddenSsid), offsetof(NetworkConfig, deviceLockEnabled)
+    };
+
+    size_t minimumSize;
+    size_t lastBool;
+    switch (config.version) {
+        case 1:
+            minimumSize = offsetof(NetworkConfig, readOnlyMode);
+            lastBool = 2;
+            break;
+        case 2:
+            minimumSize = offsetof(NetworkConfig, webHomePage);
+            lastBool = 3;
+            break;
+        case 3:
+            minimumSize = offsetof(NetworkConfig, hiddenSsid);
+            lastBool = 3;
+            break;
+        case 4:
+            minimumSize = offsetof(NetworkConfig, standbyMode);
+            lastBool = 4;
+            break;
+        case NETWORK_CONFIG_VERSION:
+            minimumSize = offsetof(NetworkConfig, deviceLockEnabled);
+            lastBool = 5;
+            break;
+        default:
+            return false;
+    }
+    if (size < minimumSize) return false;
+    for (size_t i = 0; i <= lastBool; i++) {
+        if (boolOffsets[i] < size && data[boolOffsets[i]] > 1) return false;
+    }
+    return true;
+}
+
 bool readWrappedNetworkConfig(const char* path, NetworkConfig& target, size_t& readSize) {
     File f = LittleFS.open(path, "r");
     if (!f) return false;
@@ -60,8 +102,8 @@ bool readWrappedNetworkConfig(const char* path, NetworkConfig& target, size_t& r
         header.formatVersion != NETWORK_CONFIG_BLOB_VERSION ||
         header.headerSize != sizeof(NetworkConfigFileHeader) ||
         header.configVersion > NETWORK_CONFIG_VERSION ||
-        header.payloadSize == 0 ||
-        header.payloadSize > sizeof(NetworkConfig)) {
+        header.payloadSize > sizeof(NetworkConfig) ||
+        f.size() != sizeof(header) + header.payloadSize) {
         f.close();
         return false;
     }
@@ -72,19 +114,23 @@ bool readWrappedNetworkConfig(const char* path, NetworkConfig& target, size_t& r
 
     if (readSize != header.payloadSize) return false;
     if (networkCrc32((const uint8_t*)&target, readSize) != header.crc32) return false;
-    return true;
+    return header.configVersion == target.version && hasValidNetworkLayout(target, readSize);
 }
 
 bool readRawNetworkConfig(const char* path, NetworkConfig& target, size_t& readSize) {
     File f = LittleFS.open(path, "r");
     if (!f) return false;
 
+    size_t size = f.size();
+    if (size > sizeof(NetworkConfig)) {
+        f.close();
+        return false;
+    }
     memset(&target, 0, sizeof(target));
-    readSize = f.read((uint8_t*)&target, sizeof(NetworkConfig));
+    readSize = f.read((uint8_t*)&target, size);
     f.close();
 
-    return readSize >= offsetof(NetworkConfig, readOnlyMode) &&
-           target.magic == NETWORK_CONFIG_MAGIC;
+    return readSize == size && hasValidNetworkLayout(target, readSize);
 }
 
 bool readNetworkConfigBlob(const char* path, NetworkConfig& target, size_t& readSize, bool& wrapped) {
@@ -133,20 +179,16 @@ bool writeNetworkConfigBlob(const char* path, const NetworkConfig& source) {
         return false;
     }
 
+    NetworkConfig verified;
+    size_t verifiedSize = 0;
+    // LittleFS replaces an existing file atomically during rename. Keep any
+    // legacy recovery file until the new primary file has been installed.
+    if (!readWrappedNetworkConfig(tmpPath, verified, verifiedSize) ||
+        !LittleFS.rename(tmpPath, path)) {
+        LittleFS.remove(tmpPath);
+        return false;
+    }
     LittleFS.remove(backupPath);
-    bool hadOriginal = LittleFS.exists(path);
-    if (hadOriginal && !LittleFS.rename(path, backupPath)) {
-        LittleFS.remove(tmpPath);
-        return false;
-    }
-
-    if (!LittleFS.rename(tmpPath, path)) {
-        if (hadOriginal) LittleFS.rename(backupPath, path);
-        LittleFS.remove(tmpPath);
-        return false;
-    }
-
-    if (hadOriginal) LittleFS.remove(backupPath);
     return true;
 }
 }
@@ -183,6 +225,7 @@ static void bytesFromIp(uint8_t bytes[4], uint8_t a, uint8_t b, uint8_t c, uint8
 NetworkManager::NetworkManager()
     : _loaded(false),
       _apActive(false),
+      _apOpen(false),
       _staStarted(false),
       _ecoStandbySuspended(false),
       _deviceUnlocked(true),
@@ -195,6 +238,7 @@ void NetworkManager::begin() {
     if (safeModeActive) {
         setDefaults();
         _config.enabled = false;
+        _config.deviceLockEnabled = false;
         _loaded = true;
         setStatus("Safe Mode");
         return;
@@ -219,6 +263,7 @@ void NetworkManager::begin() {
 
 void NetworkManager::update() {
 #if NETWORK_ENABLE
+    if (safeModeActive) return;
     // Eco standby turns Wi-Fi off while the motor controller is in standby.
     if (_config.enabled && shouldSuspendForStandby()) {
         if (!_ecoStandbySuspended || _apActive || _staStarted) {
@@ -267,6 +312,7 @@ void NetworkManager::update() {
 }
 
 void NetworkManager::restart() {
+    if (safeModeActive) return;
     // Used after config changes from serial/web. Clear Eco standby state so the next start decision reflects the new config.
     stop();
     _ecoStandbySuspended = false;
@@ -291,6 +337,7 @@ void NetworkManager::stop() {
     stopAccessPoint();
     WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);
+    if (WiFi.scanComplete() != -1) WiFi.scanDelete();
 #endif
     _apActive = false;
     _staStarted = false;
@@ -316,8 +363,18 @@ bool NetworkManager::save() {
 
 bool NetworkManager::resetDefaults() {
     if (safeModeActive) return false;
+    NetworkConfig previous = _config;
+    bool wasUnlocked = _deviceUnlocked;
+    char previousStatus[sizeof(_statusText)];
+    memcpy(previousStatus, _statusText, sizeof(previousStatus));
+
     setDefaults();
-    return save();
+    if (save()) return true;
+
+    _config = previous;
+    _deviceUnlocked = wasUnlocked;
+    memcpy(_statusText, previousStatus, sizeof(_statusText));
+    return false;
 }
 
 bool NetworkManager::isAvailable() const {
@@ -345,7 +402,7 @@ bool NetworkManager::isApActive() const {
 }
 
 bool NetworkManager::isSetupApOpen() const {
-    return _apActive && _config.apPassword[0] == 0;
+    return _apOpen;
 }
 
 bool NetworkManager::isServerAvailable() const {
@@ -518,48 +575,22 @@ void NetworkManager::load() {
         return;
     }
 
-    if (loaded.magic != NETWORK_CONFIG_MAGIC) {
-        setDefaults();
-        return;
-    }
-
-    // Older versions were prefixes of the current struct. Migrate by filling the fields that did not exist in that version, then rewrite the file.
-    bool migrated = !wrapped;
-    if (loaded.version == 1 && readSize >= offsetof(NetworkConfig, readOnlyMode)) {
+    // Each schema added a suffix. Replace bytes that previously held padding
+    // before assigning the loaded struct or saving it in the current format.
+    bool migrated = !wrapped || loaded.version != NETWORK_CONFIG_VERSION || readSize != sizeof(loaded);
+    if (loaded.version < 2) {
         loaded.readOnlyMode = false;
         copyBounded(loaded.webPin, sizeof(loaded.webPin), NETWORK_DEFAULT_WEB_PIN);
-        loaded.webHomePage = WEB_HOME_DASHBOARD;
-        loaded.hiddenSsid = false;
-        loaded.standbyMode = NETWORK_STANDBY_NETWORK;
-        loaded.deviceLockEnabled = false;
-        loaded.version = NETWORK_CONFIG_VERSION;
-        migrated = true;
-    } else if (loaded.version == 2 && readSize >= offsetof(NetworkConfig, webHomePage)) {
-        loaded.webHomePage = WEB_HOME_DASHBOARD;
-        loaded.hiddenSsid = false;
-        loaded.standbyMode = NETWORK_STANDBY_NETWORK;
-        loaded.deviceLockEnabled = false;
-        loaded.version = NETWORK_CONFIG_VERSION;
-        migrated = true;
-    } else if (loaded.version == 3 && readSize >= offsetof(NetworkConfig, hiddenSsid)) {
-        loaded.hiddenSsid = false;
-        loaded.standbyMode = NETWORK_STANDBY_NETWORK;
-        loaded.deviceLockEnabled = false;
-        loaded.version = NETWORK_CONFIG_VERSION;
-        migrated = true;
-    } else if (loaded.version == 4 && readSize >= offsetof(NetworkConfig, standbyMode)) {
-        loaded.deviceLockEnabled = false;
-        loaded.version = NETWORK_CONFIG_VERSION;
-        migrated = true;
-    } else if (loaded.version == NETWORK_CONFIG_VERSION && readSize >= offsetof(NetworkConfig, deviceLockEnabled)) {
-        if (readSize < offsetof(NetworkConfig, deviceLockEnabled) + sizeof(loaded.deviceLockEnabled)) {
-            loaded.deviceLockEnabled = false;
-            migrated = true;
-        }
-    } else if (loaded.version != NETWORK_CONFIG_VERSION || readSize != sizeof(NetworkConfig)) {
-        setDefaults();
-        return;
     }
+    if (loaded.version < 3) loaded.webHomePage = WEB_HOME_DASHBOARD;
+    if (loaded.version < 4) loaded.hiddenSsid = false;
+    if (loaded.version < 4 || readSize <= offsetof(NetworkConfig, standbyMode)) {
+        loaded.standbyMode = NETWORK_STANDBY_NETWORK;
+    }
+    if (loaded.version < 5 || readSize <= offsetof(NetworkConfig, deviceLockEnabled)) {
+        loaded.deviceLockEnabled = false;
+    }
+    loaded.version = NETWORK_CONFIG_VERSION;
 
     _config = loaded;
     // Force terminators on every persisted string before any UI/API reads it.
@@ -576,7 +607,9 @@ void NetworkManager::load() {
     if (_config.webHomePage >= WEB_HOME_PAGE_COUNT) _config.webHomePage = WEB_HOME_DASHBOARD;
     if (_config.hostname[0] == 0) copyBounded(_config.hostname, sizeof(_config.hostname), NETWORK_DEFAULT_HOSTNAME);
     if (_config.apSsid[0] == 0) copyBounded(_config.apSsid, sizeof(_config.apSsid), NETWORK_DEFAULT_AP_SSID);
-    if (_config.webPin[0] == 0) copyBounded(_config.webPin, sizeof(_config.webPin), NETWORK_DEFAULT_WEB_PIN);
+    if (strlen(_config.webPin) < 4) {
+        copyBounded(_config.webPin, sizeof(_config.webPin), NETWORK_DEFAULT_WEB_PIN);
+    }
     _deviceUnlocked = !_config.deviceLockEnabled;
     if (migrated) save();
 }
@@ -621,8 +654,14 @@ void NetworkManager::startStation() {
         return;
     }
 
+    // Arduino-Pico checks the current mode before reconnecting and only
+    // preserves the AP in AP+STA mode. Disconnect STA before configuring it.
+    WiFi.disconnect();
+    WiFi.mode(_apActive ? WIFI_AP_STA : WIFI_STA);
     WiFi.setHostname(_config.hostname);
-    if (!_config.dhcp) {
+    if (_config.dhcp) {
+        WiFi.config(IPAddress(0, 0, 0, 0));
+    } else {
         // Arduino-Pico WiFi.config order is local IP, DNS, gateway, subnet.
         WiFi.config(ipFromBytes(_config.staticIp), ipFromBytes(_config.dns),
                     ipFromBytes(_config.gateway), ipFromBytes(_config.subnet));
@@ -633,6 +672,8 @@ void NetworkManager::startStation() {
     } else {
         WiFi.beginNoBlock(_config.ssid, _config.password);
     }
+
+    if (_apActive) WiFi.mode(WIFI_AP_STA);
 
     _staStarted = true;
     _connectStartMs = millis();
@@ -645,6 +686,7 @@ void NetworkManager::startAccessPoint() {
 #if NETWORK_ENABLE
     // The setup AP always uses a fixed private address so captive DNS can point all names to the web UI.
     IPAddress apIP(192, 168, 4, 1);
+    WiFi.mode(_staStarted ? WIFI_AP_STA : WIFI_AP);
     WiFi.softAPConfig(apIP, apIP, IPAddress(255, 255, 255, 0));
 
     bool ok;
@@ -655,6 +697,7 @@ void NetworkManager::startAccessPoint() {
     }
 
     _apActive = ok;
+    _apOpen = ok && _config.apPassword[0] == 0;
     if (ok) {
         _dnsServer.start(53, "*", apIP);
     }
@@ -666,10 +709,11 @@ void NetworkManager::stopAccessPoint() {
 #if NETWORK_ENABLE
     if (_apActive) {
         _dnsServer.stop();
-        WiFi.softAPdisconnect(false);
+        WiFi.disconnectAP();
     }
 #endif
     _apActive = false;
+    _apOpen = false;
 }
 
 bool NetworkManager::shouldSuspendForStandby() const {

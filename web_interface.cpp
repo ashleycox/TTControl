@@ -25,10 +25,13 @@
 WebInterface webInterface;
 
 #if NETWORK_ENABLE
+#include <lwip/ip.h>
 
 // Keep response and request buffers small enough for Pico RAM while still supporting the large settings/backup JSON bodies used by the web app.
 static const size_t WEB_RESPONSE_CHUNK_BYTES = 768;
 static const size_t WEB_JSON_BODY_MAX_BYTES = 12 * 1024;
+static const uint32_t WEB_BODY_TIMEOUT_MS = 150;
+static const unsigned int WEB_REPLY_FLUSH_MS = 100;
 static const uint32_t WEB_AUTH_SESSION_MS = 30UL * 60UL * 1000UL;
 static const uint32_t WEB_AUTH_MAX_BACKOFF_MS = 60UL * 1000UL;
 static const char* WEB_API_VERSION = "1";
@@ -295,7 +298,7 @@ const networkFieldGroups=[
 ["Web access",["readOnlyMode","deviceLockEnabled","webPin","webHomePage"]]
 ];
 const presetGlobalMap={pm:"phaseMode",maxAmp:"maxAmplitude",ssCurve:"softStartCurve",vfBlend:"vfBlend",vfLF:"vfLowFreq",vfLL:"vfLowLevel",vfMF:"vfMidFreq",vfML:"vfMidLevel",vfBase:"vfBaseFreq",clEn:"closedLoopEnabled",clCtrl:"closedLoopControlMode",clMd:"closedLoopSensorMode",clCpr:"closedLoopCountsPerRev",clEdge:"closedLoopPulseEdge",clQuad:"closedLoopQuadratureMode",clRev:"closedLoopReverseDirection",clDir:"closedLoopDirectionFaultAction",clDb:"closedLoopDebounceUs",clTo:"closedLoopTimeoutMs",clEng:"closedLoopEngageDelayMs",clUpd:"closedLoopUpdateIntervalMs",clAlpha:"closedLoopFilterAlpha",clDbnd:"closedLoopDeadbandRpm",clLock:"closedLoopLockToleranceRpm",clLockMs:"closedLoopLockTimeMs",clKp:"closedLoopKp",clKi:"closedLoopKi",clKd:"closedLoopKd",clILim:"closedLoopIntegralLimitHz",clCLim:"closedLoopCorrectionLimitHz",clSlew:"closedLoopSlewLimitHzPerSec",clDrop:"closedLoopDropoutAction",clReqSig:"closedLoopRequireSignalBeforeEngage",clReqNear:"closedLoopRequireNearTargetBeforeEngage",clEngTol:"closedLoopEngageToleranceRpm",clRamp:"closedLoopRampMode",clRampKp:"closedLoopRampKp",clRampLim:"closedLoopRampCorrectionLimitHz",clPitchMode:"closedLoopPitchTargetMode",clPitchSlew:"closedLoopPitchSlewRpmPerSec",clPitchReset:"closedLoopPitchResetThresholdRpm",clSatMs:"closedLoopSaturationTimeMs",clSatAct:"closedLoopSaturationAction",clMinRpm:"closedLoopPlausibilityMinRpm",clMaxRpm:"closedLoopPlausibilityMaxRpm",clPlausAct:"closedLoopPlausibilityAction",clLockTo:"closedLoopLockTimeoutMs",clLockAct:"closedLoopLockTimeoutAction",clAmpRec:"closedLoopAmpRecoveryMode",clAmpRecMs:"closedLoopAmpRecoveryDelayMs",brkMd:"brakeMode",brkDur:"brakeDuration",brkPG:"brakePulseGap",brkSF:"brakeStartFreq",brkStF:"brakeStopFreq",brkCut:"softStopCutoff"};
-presetGlobalMap.top="motorTopology";presetGlobalMap.phSlew="phaseSlewDegreesPerSecond";presetGlobalMap.gainSlew="gainSlewPercentPerSecond";
+presetGlobalMap.smooth="smoothSwitching";presetGlobalMap.swDur="switchRampDuration";presetGlobalMap.ramp="rampType";presetGlobalMap.top="motorTopology";presetGlobalMap.phSlew="phaseSlewDegreesPerSecond";presetGlobalMap.gainSlew="gainSlewPercentPerSecond";
 const presetSpeedMap={f:"frequency",minF:"minFrequency",maxF:"maxFrequency",ssD:"softStartDuration",rAmp:"reducedAmplitude",aDly:"amplitudeDelay",kick:"startupKick",kDur:"startupKickDuration",kRmp:"startupKickRampDuration",fTyp:"filterType",iir:"iirAlpha",fir:"firProfile"};
 const $=id=>document.getElementById(id);
 function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
@@ -347,7 +350,7 @@ function mergeReportInto(target,source,prefix){source.items.forEach(i=>reportIss
 function validateSpeedRelationship(r,s,path){if(!s)return;const min=s.minFrequency??s.minF,max=s.maxFrequency??s.maxF,f=s.frequency??s.f;if(typeof min==="number"&&typeof max==="number"&&min>max)reportIssue(r,"error",path,"Minimum frequency is higher than maximum frequency.");if(typeof f==="number"&&typeof min==="number"&&typeof max==="number"&&(f<min||f>max))reportIssue(r,"error",path,"Frequency is outside this speed's minimum and maximum range.")}
 function validateSettingsImportObject(obj){const r=newReport();if(!obj||typeof obj!=="object"||Array.isArray(obj)){reportIssue(r,"error","settings","Settings import must be a JSON object.");return r}const g=obj.global;if(!g||typeof g!=="object"||Array.isArray(g))reportIssue(r,"error","settings.global","Global settings object is missing.");else{Object.keys(g).forEach(k=>{if(k!=="schemaVersion"&&!findField(globalFields(),k)&&k!=="totalRuntime")reportIssue(r,"warn",`settings.global.${k}`,"This setting is not used by this firmware.");});globalFields().forEach(f=>{if(Object.prototype.hasOwnProperty.call(g,f.k))validateImportField(r,f,g[f.k],`settings.global.${f.k}`)})}const speeds=obj.speeds;if(!Array.isArray(speeds))reportIssue(r,"error","settings.speeds","Speeds must be an array.");else{if(speeds.length!==3)reportIssue(r,"warn","settings.speeds","Expected three speed entries.");speeds.slice(0,3).forEach((s,i)=>{if(!s||typeof s!=="object"||Array.isArray(s)){reportIssue(r,"error",`settings.speeds.${i}`,"Speed entry must be an object.");return}Object.keys(s).forEach(k=>{if(k!=="phaseOffset"&&!findField(speedFields,k))reportIssue(r,"warn",`settings.speeds.${i}.${k}`,"This speed setting is not used by this firmware.");});speedFields.forEach(f=>{if(f.k.startsWith("phase"))return;if(Object.prototype.hasOwnProperty.call(s,f.k))validateImportField(r,f,s[f.k],`settings.speeds.${i}.${f.k}`)});if(Object.prototype.hasOwnProperty.call(s,"phaseOffset")){if(!Array.isArray(s.phaseOffset))reportIssue(r,"error",`settings.speeds.${i}.phaseOffset`,"Phase offsets must be an array.");else s.phaseOffset.slice(0,4).forEach((v,p)=>validateImportField(r,findField(speedFields,`phase${p}`),v,`settings.speeds.${i}.phaseOffset.${p}`))}validateSpeedRelationship(r,s,`settings.speeds.${i}`)})}return r}
 function validateNetworkImportObject(cfg){const r=newReport();if(!cfg||typeof cfg!=="object"||Array.isArray(cfg)){reportIssue(r,"error","network.config","Network config must be a JSON object.");return r}Object.keys(cfg).forEach(k=>{if(!["passwordSet","apPasswordSet","webPinSet"].includes(k)&&!findField(networkFields,k))reportIssue(r,"warn",`network.config.${k}`,"This network setting is not used by this firmware.");});networkFields.forEach(f=>{if(Object.prototype.hasOwnProperty.call(cfg,f.k))validateImportField(r,f,cfg[f.k],`network.config.${f.k}`)});if(Number(cfg.mode)!==0&&!cfg.ssid)reportIssue(r,"error","network.config.ssid","SSID is required for station mode.");if(cfg.dhcp===false)["staticIp","gateway","subnet","dns"].forEach(k=>{if(!cfg[k])reportIssue(r,"error",`network.config.${k}`,"Required when DHCP is off.")});if(!cfg.apSsid)reportIssue(r,"error","network.config.apSsid","Setup AP SSID is required.");return r}
-function validatePresetImportObject(obj){const r=newReport();if(!obj||typeof obj!=="object"||Array.isArray(obj)){reportIssue(r,"error","preset","Preset import must be a JSON object.");return r}Object.keys(obj).forEach(k=>{if(k!=="speeds"&&k!=="clT"&&k!=="clTune"&&!presetGlobalMap[k])reportIssue(r,"warn",k,"This preset key is not used by this firmware.");});Object.keys(presetGlobalMap).forEach(k=>{if(Object.prototype.hasOwnProperty.call(obj,k)){const field=findField(globalFields(),presetGlobalMap[k]);if(field)validateImportField(r,field,obj[k],k)}});if(Object.prototype.hasOwnProperty.call(obj,"clT")){if(!Array.isArray(obj.clT))reportIssue(r,"error","clT","Closed-loop target RPM values must be an array.");else["closedLoopTargetRpm33","closedLoopTargetRpm45","closedLoopTargetRpm78"].forEach((k,i)=>{if(i<obj.clT.length)validateImportField(r,findField(globalFields(),k),obj.clT[i],`clT.${i}`)})}if(Object.prototype.hasOwnProperty.call(obj,"clTune")){if(!Array.isArray(obj.clTune))reportIssue(r,"error","clTune","Closed-loop tuning must be an array.");else if(obj.clTune.length>3)reportIssue(r,"warn","clTune","Only the first three closed-loop tuning entries are imported.")}if(Object.prototype.hasOwnProperty.call(obj,"speeds")){if(!Array.isArray(obj.speeds))reportIssue(r,"error","speeds","Speeds must be an array.");else{if(obj.speeds.length>3)reportIssue(r,"warn","speeds","Only the first three speed entries are imported.");obj.speeds.slice(0,3).forEach((s,i)=>{if(!s||typeof s!=="object"||Array.isArray(s)){reportIssue(r,"error",`speeds.${i}`,"Speed entry must be an object.");return}Object.keys(s).forEach(k=>{if(k!=="ph"&&!presetSpeedMap[k])reportIssue(r,"warn",`speeds.${i}.${k}`,"This preset speed key is not used by this firmware.");});Object.keys(presetSpeedMap).forEach(k=>{if(Object.prototype.hasOwnProperty.call(s,k)){const field=findField(speedFields,presetSpeedMap[k]);if(field)validateImportField(r,field,s[k],`speeds.${i}.${k}`)}});if(Object.prototype.hasOwnProperty.call(s,"ph")){if(!Array.isArray(s.ph))reportIssue(r,"error",`speeds.${i}.ph`,"Phase offsets must be an array.");else s.ph.slice(0,4).forEach((v,p)=>validateImportField(r,findField(speedFields,`phase${p}`),v,`speeds.${i}.ph.${p}`))}validateSpeedRelationship(r,s,`speeds.${i}`)})}}else reportIssue(r,"warn","speeds","No speed entries are included; missing fields will stay unchanged in the target preset.");return r}
+function validatePresetImportObject(obj){const r=newReport();if(!obj||typeof obj!=="object"||Array.isArray(obj)){reportIssue(r,"error","preset","Preset import must be a JSON object.");return r}Object.keys(obj).forEach(k=>{if(k!=="speeds"&&k!=="clT"&&k!=="clTune"&&!presetGlobalMap[k])reportIssue(r,"warn",k,"This preset key is not used by this firmware.");});Object.keys(presetGlobalMap).forEach(k=>{if(Object.prototype.hasOwnProperty.call(obj,k)){const field=findField(globalFields(),presetGlobalMap[k]);if(field)validateImportField(r,field,obj[k],k)}});if(Object.prototype.hasOwnProperty.call(obj,"clT")){if(!Array.isArray(obj.clT))reportIssue(r,"error","clT","Closed-loop target RPM values must be an array.");else["closedLoopTargetRpm33","closedLoopTargetRpm45","closedLoopTargetRpm78"].forEach((k,i)=>{if(i<obj.clT.length)validateImportField(r,findField(globalFields(),k),obj.clT[i],`clT.${i}`)})}if(Object.prototype.hasOwnProperty.call(obj,"clTune")){if(!Array.isArray(obj.clTune))reportIssue(r,"error","clTune","Closed-loop tuning must be an array.");else if(obj.clTune.length>3)reportIssue(r,"warn","clTune","Only the first three closed-loop tuning entries are imported.")}if(Object.prototype.hasOwnProperty.call(obj,"speeds")){if(!Array.isArray(obj.speeds))reportIssue(r,"error","speeds","Speeds must be an array.");else{if(obj.speeds.length>3)reportIssue(r,"warn","speeds","Only the first three speed entries are imported.");obj.speeds.slice(0,3).forEach((s,i)=>{if(!s||typeof s!=="object"||Array.isArray(s)){reportIssue(r,"error",`speeds.${i}`,"Speed entry must be an object.");return}Object.keys(s).forEach(k=>{if(k!=="ph"&&k!=="gain"&&!presetSpeedMap[k])reportIssue(r,"warn",`speeds.${i}.${k}`,"This preset speed key is not used by this firmware.");});Object.keys(presetSpeedMap).forEach(k=>{if(Object.prototype.hasOwnProperty.call(s,k)){const field=findField(speedFields,presetSpeedMap[k]);if(field)validateImportField(r,field,s[k],`speeds.${i}.${k}`)}});if(Object.prototype.hasOwnProperty.call(s,"ph")){if(!Array.isArray(s.ph))reportIssue(r,"error",`speeds.${i}.ph`,"Phase offsets must be an array.");else s.ph.slice(0,4).forEach((v,p)=>validateImportField(r,findField(speedFields,`phase${p}`),v,`speeds.${i}.ph.${p}`))}if(Object.prototype.hasOwnProperty.call(s,"gain")){if(!Array.isArray(s.gain))reportIssue(r,"error",`speeds.${i}.gain`,"Channel gains must be an array.");else s.gain.slice(0,4).forEach((v,p)=>validateImportField(r,findField(speedFields,`gain${p}`),v,`speeds.${i}.gain.${p}`))}validateSpeedRelationship(r,s,`speeds.${i}`)})}}else reportIssue(r,"warn","speeds","No speed entries are included; missing fields will stay unchanged in the target preset.");return r}
 function validateBackupObject(b){const r=newReport();if(!b||typeof b!=="object"||Array.isArray(b)){reportIssue(r,"error","backup","Backup import must be a JSON object.");return r}if(b.settings)mergeReportInto(r,validateSettingsImportObject(b.settings),"settings");else reportIssue(r,"warn","settings","No motor settings are included.");if(b.network&&b.network.config){mergeReportInto(r,validateNetworkImportObject(b.network.config),"network");reportIssue(r,"info","network","Wi-Fi passwords and the web PIN are intentionally not imported from backups.");}if(Array.isArray(b.presets)){b.presets.forEach((p,i)=>{if(!p||typeof p!=="object"){reportIssue(r,"error",`presets.${i}`,"Preset entry must be an object.");return}if(typeof p.slot!=="number"||p.slot<0||p.slot>=5)reportIssue(r,"error",`presets.${i}.slot`,"Preset slot must be 0 through 4.");if(p.json){try{mergeReportInto(r,validatePresetImportObject(JSON.parse(p.json)),`presets.${i}.json`)}catch(e){reportIssue(r,"error",`presets.${i}.json`,"Preset JSON is not valid.")}}})}else if(b.presets!==undefined)reportIssue(r,"error","presets","Presets must be an array.");if(!r.errors&&!r.warnings)reportIssue(r,"info","import","Validation passed with no issues.");return r}
 function renderReport(el,title,r,extra=""){if(!el)return;el.classList.remove("hide");const summary=`${r.errors} error${r.errors===1?"":"s"}, ${r.warnings} warning${r.warnings===1?"":"s"}, ${r.infos} note${r.infos===1?"":"s"}`;el.innerHTML=`<h3>${esc(title)}</h3><p>${esc(summary)}</p>${extra}${r.items.map(i=>`<div class="report-item report-${i.kind==="warn"?"warn":i.kind}"><strong>${esc(i.kind==="warn"?"Warning":i.kind==="error"?"Error":"Note")}:</strong> ${esc(i.path)} - ${esc(i.msg)}</div>`).join("")}`}
 function speedComparable(s){const out={phaseOffset:[...s.phaseOffset],channelAmplitude:[...s.channelAmplitude]};speedFields.forEach(f=>{if(!f.k.startsWith("phase")&&!f.k.startsWith("gain"))out[f.k]=s[f.k]});return out}
@@ -374,8 +377,8 @@ async function applyCalibration(kind){const save=kind.endsWith("Save");kind=kind
 function renderNetwork(){if(!networkData)return;const standby=networkData.standbyModeText||optionLabel("standbyMode",networkData.config?.standbyMode??0),ecoNote=networkData.ecoStandbySuspended?" (Wi-Fi suspended)":"";$("networkStatus").innerHTML=`<div class="notice"><strong>${esc(networkData.status)}</strong><br>Address: ${esc(networkData.ip||"none")}<br>Mode: ${esc(networkData.modeText)}<br>Standby: ${esc(standby)}${ecoNote}<br>SSID: ${esc(networkData.ssid||"none")}${networkData.config?.hiddenSsid?" (hidden)":""}<br>Clients: ${networkData.clients}<br>Device lock: ${networkData.config?.deviceLockEnabled?"on":"off"}</div>`;$("networkLine").textContent=networkData.available?`${networkData.status} ${networkData.ip||""}`:"No Wi-Fi support";const root=$("networkForm");root.innerHTML="";for(const [title,fields] of fieldGroups(networkFields,networkFieldGroups))appendFieldGroup(root,title,fields,"network",networkData.config);const clearStation=$("clearStationPassword"),clearAp=$("clearApPassword"),station=$(inputId("network","password")),ap=$(inputId("network","apPassword"));clearStation.checked=false;clearAp.checked=false;clearStation.disabled=!networkData.config.passwordSet;clearAp.disabled=!networkData.config.apPasswordSet;station.oninput=()=>{if(station.value)clearStation.checked=false;validateNetworkForm(false);updateNetworkDirty()};ap.oninput=()=>{if(ap.value)clearAp.checked=false;validateNetworkForm(false);updateNetworkDirty()};clearStation.onchange=()=>{if(clearStation.checked)station.value="";updateNetworkDirty()};clearAp.onchange=()=>{if(clearAp.checked)ap.value="";updateNetworkDirty()};wireForm(root,()=>{validateNetworkForm(false);updateNetworkDirty()});updateNetworkDirty();setLockedUI()}
 async function loadNetwork(){networkData=await api("/api/network");deviceHomePage=Number(networkData.config.webHomePage)||0;baselineNetwork=networkComparableFromConfig(networkData.config);renderNetwork();applyDeviceHomePicker()}
 function gatherNetwork(){const out={};for(const f of networkFields){const v=fieldValue("network",f);if((f.k==="password"||f.k==="apPassword")&&v==="")continue;out[f.k]=v}if($("clearStationPassword")?.checked)out.clearPassword=true;if($("clearApPassword")?.checked)out.clearApPassword=true;return out}
-async function saveNetwork(){if(!validateNetworkForm(true)){setLive("Fix network errors before saving");return}const body=gatherNetwork(),before=Number(networkData?.config?.standbyMode??0),after=Number(body.standbyMode??before),ecoStandbyNow=after===1&&isStandbyActive();if(before!==after){const msg=after===1?"Switch to Eco standby? Wi-Fi will turn off whenever the controller enters standby, so the web UI cannot wake it until you use the device controls.":"Switch to Network standby? Wi-Fi will stay connected while the controller is in standby.";if(!confirm(msg))return}networkData=await api("/api/network",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});baselineNetwork=networkComparableFromConfig(networkData.config);renderNetwork();addEvent("Network saved");if(ecoStandbyNow){setLive("Eco standby saved. Wake from the device controls to reconnect Wi-Fi.");return}await loadAuth();setLive("Network saved")}
-async function scanNetworks(start=true){const box=$("scanResults");box.textContent="Scanning";let data=await api(`/api/network/scan${start?"?start=1":""}`);if(data.scanning){setTimeout(()=>scanNetworks(false),1200);return}box.innerHTML=`<h2>Networks</h2>${data.networks.map(n=>`<button data-ssid="${esc(n.ssid)}">${esc(n.ssid||"(hidden)")} (${n.rssi} dBm, channel ${n.channel})</button>`).join(" ")||"No networks found"}`;box.querySelectorAll("[data-ssid]").forEach(b=>b.onclick=()=>{if(!b.dataset.ssid)return;$(inputId("network","ssid")).value=b.dataset.ssid;const hidden=$(inputId("network","hiddenSsid"));if(hidden)hidden.checked=false;updateNetworkDirty()})}
+async function saveNetwork(){if(!validateNetworkForm(true)){setLive("Fix network errors before saving");return}const body=gatherNetwork(),before=Number(networkData?.config?.standbyMode??0),after=Number(body.standbyMode??before),ecoStandbyNow=after===1&&isStandbyActive();if(before!==after){const msg=after===1?"Switch to Eco standby? Wi-Fi will turn off whenever the controller enters standby, so the web UI cannot wake it until you use the device controls.":"Switch to Network standby? Wi-Fi will stay connected while the controller is in standby.";if(!confirm(msg))return}networkData=await api("/api/network",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});baselineNetwork=networkComparableFromConfig(networkData.config);renderNetwork();addEvent("Network saved");if(ecoStandbyNow){setLive("Eco standby saved. Wake from the device controls to reconnect Wi-Fi.");return}if(networkData.restarting){setLive("Network saved. Reconnect after the network restarts.");return}await loadAuth();setLive("Network saved")}
+async function scanNetworks(start=true){const box=$("scanResults");box.textContent="Scanning";let data=await api(`/api/network/scan${start?"?start=1":""}`);if(data.scanning){setTimeout(()=>scanNetworks(false).catch(e=>box.textContent=e.message),1200);return}box.innerHTML=`<h2>Networks</h2>${data.networks.map(n=>`<button data-ssid="${esc(n.ssid)}">${esc(n.ssid||"(hidden)")} (${n.rssi} dBm, channel ${n.channel})</button>`).join(" ")||"No networks found"}`;box.querySelectorAll("[data-ssid]").forEach(b=>b.onclick=()=>{if(!b.dataset.ssid)return;$(inputId("network","ssid")).value=b.dataset.ssid;const hidden=$(inputId("network","hiddenSsid"));if(hidden)hidden.checked=false;updateNetworkDirty()})}
 function pushTelemetry(){if(!statusData)return;const m=statusData.motor,cl=m.closedLoop||{};telemetry.push({t:Date.now(),f:m.frequency,p:m.pitch,a:statusData.amp.enabled?statusData.amp.temperatureC:null,rpm:cl.compiled&&cl.signalValid?cl.filteredRpm:null,mp:m.motionProgress*100});if(telemetry.length>MAX_TELEMETRY)telemetry.shift()}
 function closedLoopStatusText(cl){
 if(!cl||!cl.compiled)return "not compiled";
@@ -414,7 +417,7 @@ async function loadStatus(){statusData=await api("/api/status");renderStatus();r
 function startStatusStream(){if(!("EventSource" in window)){setInterval(loadStatus,1000);return}let fallback=false;const es=new EventSource("/api/events");es.addEventListener("status",e=>{try{statusData=JSON.parse(e.data);renderStatus();renderPowerStage();adaptOutputStatus()}catch(err){}});es.onerror=()=>{if(!fallback&&!telemetry.length){fallback=true;es.close();setInterval(loadStatus,1000)}}}
 async function setSpeedControl(speed){if(Number(speed)===2&&!is78Enabled()){const msg=disabled78Message();alert(msg);setLive(msg);return}await control("setSpeed",{speed:Number(speed)})}
 async function control(action,extra={}){const enteringEcoStandby=action==="toggleStandby"&&isEcoStandbyMode()&&!isStandbyActive();const result=await api("/api/control",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(Object.assign({action},extra))});addEvent(`Command ${action}`);if(result.calibration?.message)setLive(result.calibration.message);if(enteringEcoStandby){if(statusData&&statusData.motor){statusData.motor.standby=true;statusData.motor.state="STANDBY";statusData.motor.running=false}setLive("Eco standby active. Wake from the device controls to reconnect Wi-Fi.");renderStatus();return result}await loadStatus();return result}
-function currentPresetShape(){const g=settingsComparable(currentSettings(false)).global,out={pm:g.phaseMode,top:g.motorTopology,phSlew:g.phaseSlewDegreesPerSecond,gainSlew:g.gainSlewPercentPerSecond,maxAmp:g.maxAmplitude,ssCurve:g.softStartCurve,vfBlend:g.vfBlend,vfLF:g.vfLowFreq,vfLL:g.vfLowLevel,vfMF:g.vfMidFreq,vfML:g.vfMidLevel,vfBase:g.vfBaseFreq,brkMd:g.brakeMode,brkDur:g.brakeDuration,brkPG:g.brakePulseGap,brkSF:g.brakeStartFreq,brkStF:g.brakeStopFreq,brkCut:g.softStopCutoff,speeds:settingsData.speeds.map(s=>({f:s.frequency,minF:s.minFrequency,maxF:s.maxFrequency,ph:[...s.phaseOffset],gain:[...s.channelAmplitude],ssD:s.softStartDuration,rAmp:s.reducedAmplitude,aDly:s.amplitudeDelay,kick:s.startupKick,kDur:s.startupKickDuration,kRmp:s.startupKickRampDuration,fTyp:s.filterType,iir:s.iirAlpha,fir:s.firProfile}))};if(g.closedLoopEnabled!==undefined){const tune=settingsData.speeds.map(s=>({db:s.closedLoopDeadbandRpm,lock:s.closedLoopLockToleranceRpm,lockMs:s.closedLoopLockTimeMs,kp:s.closedLoopKp,ki:s.closedLoopKi,kd:s.closedLoopKd,iLim:s.closedLoopIntegralLimitHz,cLim:s.closedLoopCorrectionLimitHz,slew:s.closedLoopSlewLimitHzPerSec,rKp:s.closedLoopRampKp,rLim:s.closedLoopRampCorrectionLimitHz}));Object.assign(out,{clEn:g.closedLoopEnabled,clCtrl:g.closedLoopControlMode,clMd:g.closedLoopSensorMode,clT:[g.closedLoopTargetRpm33,g.closedLoopTargetRpm45,g.closedLoopTargetRpm78],clCpr:g.closedLoopCountsPerRev,clEdge:g.closedLoopPulseEdge,clQuad:g.closedLoopQuadratureMode,clRev:g.closedLoopReverseDirection,clDir:g.closedLoopDirectionFaultAction,clDb:g.closedLoopDebounceUs,clTo:g.closedLoopTimeoutMs,clEng:g.closedLoopEngageDelayMs,clUpd:g.closedLoopUpdateIntervalMs,clAlpha:g.closedLoopFilterAlpha,clDbnd:tune[0].db,clLock:tune[0].lock,clLockMs:tune[0].lockMs,clKp:tune[0].kp,clKi:tune[0].ki,clKd:tune[0].kd,clILim:tune[0].iLim,clCLim:tune[0].cLim,clSlew:tune[0].slew,clDrop:g.closedLoopDropoutAction,clReqSig:g.closedLoopRequireSignalBeforeEngage,clReqNear:g.closedLoopRequireNearTargetBeforeEngage,clEngTol:g.closedLoopEngageToleranceRpm,clRamp:g.closedLoopRampMode,clRampKp:tune[0].rKp,clRampLim:tune[0].rLim,clPitchMode:g.closedLoopPitchTargetMode,clTune:tune,clPitchSlew:g.closedLoopPitchSlewRpmPerSec,clPitchReset:g.closedLoopPitchResetThresholdRpm,clSatMs:g.closedLoopSaturationTimeMs,clSatAct:g.closedLoopSaturationAction,clMinRpm:g.closedLoopPlausibilityMinRpm,clMaxRpm:g.closedLoopPlausibilityMaxRpm,clPlausAct:g.closedLoopPlausibilityAction,clLockTo:g.closedLoopLockTimeoutMs,clLockAct:g.closedLoopLockTimeoutAction,clAmpRec:g.closedLoopAmpRecoveryMode,clAmpRecMs:g.closedLoopAmpRecoveryDelayMs})}return out}
+function currentPresetShape(){const g=settingsComparable(currentSettings(false)).global,out={pm:g.phaseMode,top:g.motorTopology,phSlew:g.phaseSlewDegreesPerSecond,gainSlew:g.gainSlewPercentPerSecond,maxAmp:g.maxAmplitude,ssCurve:g.softStartCurve,smooth:g.smoothSwitching,swDur:g.switchRampDuration,ramp:g.rampType,vfBlend:g.vfBlend,vfLF:g.vfLowFreq,vfLL:g.vfLowLevel,vfMF:g.vfMidFreq,vfML:g.vfMidLevel,vfBase:g.vfBaseFreq,brkMd:g.brakeMode,brkDur:g.brakeDuration,brkPG:g.brakePulseGap,brkSF:g.brakeStartFreq,brkStF:g.brakeStopFreq,brkCut:g.softStopCutoff,speeds:settingsData.speeds.map(s=>({f:s.frequency,minF:s.minFrequency,maxF:s.maxFrequency,ph:[...s.phaseOffset],gain:[...s.channelAmplitude],ssD:s.softStartDuration,rAmp:s.reducedAmplitude,aDly:s.amplitudeDelay,kick:s.startupKick,kDur:s.startupKickDuration,kRmp:s.startupKickRampDuration,fTyp:s.filterType,iir:s.iirAlpha,fir:s.firProfile}))};if(g.closedLoopEnabled!==undefined){const tune=settingsData.speeds.map(s=>({db:s.closedLoopDeadbandRpm,lock:s.closedLoopLockToleranceRpm,lockMs:s.closedLoopLockTimeMs,kp:s.closedLoopKp,ki:s.closedLoopKi,kd:s.closedLoopKd,iLim:s.closedLoopIntegralLimitHz,cLim:s.closedLoopCorrectionLimitHz,slew:s.closedLoopSlewLimitHzPerSec,rKp:s.closedLoopRampKp,rLim:s.closedLoopRampCorrectionLimitHz}));Object.assign(out,{clEn:g.closedLoopEnabled,clCtrl:g.closedLoopControlMode,clMd:g.closedLoopSensorMode,clT:[g.closedLoopTargetRpm33,g.closedLoopTargetRpm45,g.closedLoopTargetRpm78],clCpr:g.closedLoopCountsPerRev,clEdge:g.closedLoopPulseEdge,clQuad:g.closedLoopQuadratureMode,clRev:g.closedLoopReverseDirection,clDir:g.closedLoopDirectionFaultAction,clDb:g.closedLoopDebounceUs,clTo:g.closedLoopTimeoutMs,clEng:g.closedLoopEngageDelayMs,clUpd:g.closedLoopUpdateIntervalMs,clAlpha:g.closedLoopFilterAlpha,clDbnd:tune[0].db,clLock:tune[0].lock,clLockMs:tune[0].lockMs,clKp:tune[0].kp,clKi:tune[0].ki,clKd:tune[0].kd,clILim:tune[0].iLim,clCLim:tune[0].cLim,clSlew:tune[0].slew,clDrop:g.closedLoopDropoutAction,clReqSig:g.closedLoopRequireSignalBeforeEngage,clReqNear:g.closedLoopRequireNearTargetBeforeEngage,clEngTol:g.closedLoopEngageToleranceRpm,clRamp:g.closedLoopRampMode,clRampKp:tune[0].rKp,clRampLim:tune[0].rLim,clPitchMode:g.closedLoopPitchTargetMode,clTune:tune,clPitchSlew:g.closedLoopPitchSlewRpmPerSec,clPitchReset:g.closedLoopPitchResetThresholdRpm,clSatMs:g.closedLoopSaturationTimeMs,clSatAct:g.closedLoopSaturationAction,clMinRpm:g.closedLoopPlausibilityMinRpm,clMaxRpm:g.closedLoopPlausibilityMaxRpm,clPlausAct:g.closedLoopPlausibilityAction,clLockTo:g.closedLoopLockTimeoutMs,clLockAct:g.closedLoopLockTimeoutAction,clAmpRec:g.closedLoopAmpRecoveryMode,clAmpRecMs:g.closedLoopAmpRecoveryDelayMs})}return out}
 function presetPathLabel(path){const names={pm:"Phase mode",maxAmp:"Maximum amplitude",ssCurve:"Soft start curve",vfBlend:"V/f blend",vfLF:"V/f low frequency",vfLL:"V/f low level",vfMF:"V/f mid frequency",vfML:"V/f mid level",vfBase:"V/f base frequency",clEn:"Closed-loop enabled",clCtrl:"Closed-loop control mode",clMd:"Closed-loop sensor mode",clCpr:"Closed-loop counts per revolution",clEdge:"Closed-loop pulse edge",clQuad:"Closed-loop quadrature decode",clRev:"Closed-loop reverse direction",clDir:"Closed-loop direction fault",clDb:"Closed-loop debounce",clTo:"Closed-loop timeout",clEng:"Closed-loop engage delay",clUpd:"Closed-loop update interval",clAlpha:"Closed-loop filter alpha",clDbnd:"Closed-loop deadband",clLock:"Closed-loop lock tolerance",clLockMs:"Closed-loop lock time",clKp:"Closed-loop Kp",clKi:"Closed-loop Ki",clKd:"Closed-loop Kd",clILim:"Closed-loop integral limit",clCLim:"Closed-loop correction limit",clSlew:"Closed-loop slew limit",clDrop:"Closed-loop dropout action",clReqSig:"Closed-loop require signal",clReqNear:"Closed-loop require near target",clEngTol:"Closed-loop engage tolerance",clRamp:"Closed-loop ramp correction",clRampKp:"Closed-loop ramp Kp",clRampLim:"Closed-loop ramp correction limit",clPitchMode:"Closed-loop pitch target mode",clPitchSlew:"Closed-loop pitch target slew",clPitchReset:"Closed-loop pitch reset threshold",clSatMs:"Closed-loop saturation time",clSatAct:"Closed-loop saturation action",clMinRpm:"Closed-loop minimum plausible RPM",clMaxRpm:"Closed-loop maximum plausible RPM",clPlausAct:"Closed-loop plausibility action",clLockTo:"Closed-loop lock timeout",clLockAct:"Closed-loop lock timeout action",clAmpRec:"Closed-loop amplitude recovery",clAmpRecMs:"Closed-loop amplitude recovery delay",brkMd:"Brake mode",brkDur:"Brake duration",brkPG:"Brake pulse gap",brkSF:"Brake start frequency",brkStF:"Brake stop frequency",brkCut:"Soft stop cutoff",f:"Frequency",minF:"Minimum frequency",maxF:"Maximum frequency",ssD:"Soft start duration",rAmp:"Reduced amplitude",aDly:"Amplitude delay",kick:"Startup kick",kDur:"Startup kick duration",kRmp:"Startup kick ramp",fTyp:"Filter type",iir:"IIR alpha",fir:"FIR profile"};const p=path.split(".");if(p[0]==="clT")return `${speedNames[Number(p[1])]} target RPM`;if(p[0]==="speeds"){if(p[2]==="ph")return `${speedNames[Number(p[1])]} phase ${Number(p[3])+1} offset`;return `${speedNames[Number(p[1])]} ${names[p[2]]||p[2]}`}return names[path]||path}
 function renderPresetDiff(slot,title,d,report=null){const box=$(`presetPreview${slot}`);if(!box)return;box.classList.remove("hide");const diffText=d&&d.length?d.slice(0,36).map(x=>`${presetPathLabel(x.path)}: ${displayValue(x.path,x.from)} -> ${displayValue(x.path,x.to)}`).join("\n")+(d.length>36?`\n${d.length-36} more changes.`:""):"No differences from current motor settings.";if(report){renderReport(box,title,report,`<h4>Previewed changes</h4><pre>${esc(diffText)}</pre>`);return}box.textContent=`${title}\n${diffText}`}
 function mergePresetShape(base,patch){const out=clone(base);function merge(a,b){Object.keys(b||{}).forEach(k=>{if(b[k]&&typeof b[k]==="object"&&!Array.isArray(b[k])){a[k]=a[k]||{};merge(a[k],b[k])}else a[k]=b[k]})}merge(out,patch);return out}
@@ -539,8 +542,8 @@ function validate(n=step){let ok=true;err("ssidErr","");err("apSsidErr","");err(
 async function load(){const n=await api("/api/network");setStatus(n);const c=n.config;$("enabled").checked=c.enabled;$("mode").value=c.mode;$("hostname").value=c.hostname;$("ssid").value=c.ssid;$("hiddenSsid").checked=!!c.hiddenSsid;$("password").value="";$("clearPassword").checked=false;$("clearPassword").disabled=!c.passwordSet;$("dhcp").checked=c.dhcp;$("staticIp").value=c.staticIp;$("gateway").value=c.gateway;$("subnet").value=c.subnet;$("dns").value=c.dns;$("apFallback").checked=c.apFallback;$("apSsid").value=c.apSsid;$("apPassword").value="";$("clearApPassword").checked=false;$("clearApPassword").disabled=!c.apPasswordSet;$("apChannel").value=c.apChannel;updateSummary()}
 function body(){const out={enabled:$("enabled").checked,mode:Number($("mode").value),hostname:$("hostname").value,ssid:$("ssid").value,hiddenSsid:$("hiddenSsid").checked,dhcp:$("dhcp").checked,staticIp:$("staticIp").value,gateway:$("gateway").value,subnet:$("subnet").value,dns:$("dns").value,apFallback:$("apFallback").checked,apSsid:$("apSsid").value,apChannel:Number($("apChannel").value)};if($("password").value!=="")out.password=$("password").value;if($("apPassword").value!=="")out.apPassword=$("apPassword").value;if($("clearPassword").checked)out.clearPassword=true;if($("clearApPassword").checked)out.clearApPassword=true;return out}
 async function save(){if(![0,1,2].every(i=>validate(i)))return;const n=await api("/api/network",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body())});setStatus(n);$("status").innerHTML+="<br>Saved. If the setup network closes, reconnect through the configured Wi-Fi network."}
-async function scan(start=true){$("networks").textContent="Scanning";const d=await api(`/api/network/scan${start?"?start=1":""}`);if(d.scanning){setTimeout(()=>scan(false),1200);return}$("networks").innerHTML=`<h2>Networks</h2>${d.networks.map(n=>`<button data-ssid="${esc(n.ssid)}">${esc(n.ssid||"(hidden)")} (${n.rssi} dBm)</button>`).join("")||"No networks found"}`;document.querySelectorAll("[data-ssid]").forEach(b=>b.onclick=()=>{if(!b.dataset.ssid)return;$("ssid").value=b.dataset.ssid;$("hiddenSsid").checked=false;updateSummary()})}
-document.querySelectorAll("input,select").forEach(el=>{el.oninput=updateSummary;el.onchange=updateSummary});$("password").oninput=()=>{if($("password").value)$("clearPassword").checked=false;updateSummary()};$("apPassword").oninput=()=>{if($("apPassword").value)$("clearApPassword").checked=false;updateSummary()};$("clearPassword").onchange=()=>{if($("clearPassword").checked)$("password").value="";updateSummary()};$("clearApPassword").onchange=()=>{if($("clearApPassword").checked)$("apPassword").value="";updateSummary()};document.querySelectorAll("[data-step]").forEach(b=>b.onclick=()=>{if(validate(step))showStep(Number(b.dataset.step))});$("back").onclick=()=>showStep(step-1);$("next").onclick=()=>{if(validate(step))showStep(step+1)};$("save").onclick=save;$("scan").onclick=()=>scan(true);load().then(()=>showStep(0)).catch(e=>$("status").textContent=e.message);
+async function scan(start=true){$("networks").textContent="Scanning";const d=await api(`/api/network/scan${start?"?start=1":""}`);if(d.scanning){setTimeout(()=>scan(false).catch(e=>$("networks").textContent=e.message),1200);return}$("networks").innerHTML=`<h2>Networks</h2>${d.networks.map(n=>`<button data-ssid="${esc(n.ssid)}">${esc(n.ssid||"(hidden)")} (${n.rssi} dBm)</button>`).join("")||"No networks found"}`;document.querySelectorAll("[data-ssid]").forEach(b=>b.onclick=()=>{if(!b.dataset.ssid)return;$("ssid").value=b.dataset.ssid;$("hiddenSsid").checked=false;updateSummary()})}
+document.querySelectorAll("input,select").forEach(el=>{el.oninput=updateSummary;el.onchange=updateSummary});$("password").oninput=()=>{if($("password").value)$("clearPassword").checked=false;updateSummary()};$("apPassword").oninput=()=>{if($("apPassword").value)$("clearApPassword").checked=false;updateSummary()};$("clearPassword").onchange=()=>{if($("clearPassword").checked)$("password").value="";updateSummary()};$("clearApPassword").onchange=()=>{if($("clearApPassword").checked)$("apPassword").value="";updateSummary()};document.querySelectorAll("[data-step]").forEach(b=>b.onclick=()=>{if(validate(step))showStep(Number(b.dataset.step))});$("back").onclick=()=>showStep(step-1);$("next").onclick=()=>{if(validate(step))showStep(step+1)};$("save").onclick=()=>save().catch(e=>$("status").textContent=e.message);$("scan").onclick=()=>scan(true).catch(e=>$("networks").textContent=e.message);load().then(()=>showStep(0)).catch(e=>$("status").textContent=e.message);
 </script>
 </body>
 </html>
@@ -565,7 +568,7 @@ public:
 // Buffers small chunks before sending them to WebServer, reducing per-byte send overhead while still avoiding one large response allocation.
 class ServerBufferedPrint : public Print {
 public:
-    explicit ServerBufferedPrint(WebServer& server)
+    explicit ServerBufferedPrint(HTTPServer& server)
         : _server(server),
           _used(0) {
     }
@@ -601,12 +604,44 @@ public:
     }
 
 private:
-    WebServer& _server;
+    HTTPServer& _server;
     char _buffer[WEB_RESPONSE_CHUNK_BYTES];
     size_t _used;
 };
 
-// WebServer's normal POST parser is not enough for the larger JSON bodies used here, so this handler wires raw body callbacks to selected JSON routes.
+class JsonBodyReader {
+public:
+    JsonBodyReader(const char* data, size_t size) : _next(data), _remaining(size) {}
+
+    int read() {
+        if (_remaining == 0) return -1;
+        _remaining--;
+        return (uint8_t)*_next++;
+    }
+
+    size_t readBytes(char* buffer, size_t size) {
+        if (size > _remaining) size = _remaining;
+        memcpy(buffer, _next, size);
+        _next += size;
+        _remaining -= size;
+        return size;
+    }
+
+    bool onlyWhitespaceRemains() const {
+        for (size_t i = 0; i < _remaining; i++) {
+            char ch = _next[i];
+            if (ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r') return false;
+        }
+        return true;
+    }
+
+private:
+    const char* _next;
+    size_t _remaining;
+};
+
+// Intercept the raw-body start notification so our reader can enforce the
+// size and time limits before Arduino-Pico reads the body.
 class RawJsonRequestHandler : public RequestHandler {
 public:
     RawJsonRequestHandler(const char* uri,
@@ -634,8 +669,8 @@ public:
         return true;
     }
 
-    void raw(HTTPServer&, String, HTTPRaw&) override {
-        _rawHandler();
+    void raw(HTTPServer&, String, HTTPRaw& raw) override {
+        if (raw.status == RAW_START) _rawHandler();
     }
 
 private:
@@ -895,18 +930,31 @@ static void rejectJsonValue(const char* key, const char* expected) {
     snprintf(jsonMutationError, sizeof(jsonMutationError), "%s must be %s", key, expected);
 }
 
-static void copyJsonString(char* target, size_t targetSize, JsonVariant value, bool allowEmpty) {
-    // Copy only fields explicitly present in the request. Empty strings can be allowed for credentials that the UI is intentionally clearing.
-    if (value.isNull() || !target || targetSize == 0) return;
-    if (!value.is<const char*>()) {
-        rejectJsonValue("text field", "a string");
+static const char* jsonText(JsonVariantConst value) {
+    JsonString text = value.as<JsonString>();
+    if (text.isNull() || strlen(text.c_str()) != text.size()) return nullptr;
+    return text.c_str();
+}
+
+static void copyJsonString(JsonObject obj, const char* key, char* target,
+                           size_t targetSize, size_t minLength = 0, bool allowEmpty = false) {
+    JsonVariant value = obj[key];
+    if (value.isNull()) return;
+
+    const char* text = jsonText(value);
+    if (!text) {
+        rejectJsonValue(key, "a string without NUL characters");
         return;
     }
-    const char* text = value.as<const char*>();
-    if (!text) return;
-    if (!allowEmpty && text[0] == 0) return;
-    strncpy(target, text, targetSize - 1);
-    target[targetSize - 1] = 0;
+    size_t length = strlen(text);
+    if (length == 0 && !allowEmpty) return;
+    if (length < minLength || length >= targetSize) {
+        char expected[48];
+        snprintf(expected, sizeof(expected), "between %u and %u bytes", (unsigned)minLength, (unsigned)targetSize - 1);
+        rejectJsonValue(key, expected);
+        return;
+    }
+    memcpy(target, text, length + 1);
 }
 
 static void setBool(JsonObject obj, const char* key, bool& target) {
@@ -952,16 +1000,18 @@ static void setFloat(JsonObject obj, const char* key, float& target, float minVa
 }
 
 static bool parseIpString(const char* text, uint8_t out[4]) {
-    // Strict enough for API validation: exactly four dotted decimal components and no trailing text.
-    if (!text || !out) return false;
-    int a, b, c, d;
-    char tail;
-    if (sscanf(text, "%d.%d.%d.%d%c", &a, &b, &c, &d, &tail) != 4) return false;
-    if (a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255) return false;
-    out[0] = (uint8_t)a;
-    out[1] = (uint8_t)b;
-    out[2] = (uint8_t)c;
-    out[3] = (uint8_t)d;
+    if (!text) return false;
+    for (uint8_t i = 0; i < 4; i++) {
+        unsigned value = 0;
+        unsigned digits = 0;
+        while (*text >= '0' && *text <= '9' && digits < 3) {
+            value = value * 10 + (*text++ - '0');
+            digits++;
+        }
+        if (digits == 0 || value > 255 || *text != (i < 3 ? '.' : '\0')) return false;
+        out[i] = (uint8_t)value;
+        text++;
+    }
     return true;
 }
 
@@ -1514,21 +1564,50 @@ static bool presetSlotExists(int slot) {
     // Preset file names use zero-based slot indexes.
     char path[24];
     snprintf(path, sizeof(path), "/preset_%d.bin", slot);
+    if (LittleFS.exists(path)) return true;
+    snprintf(path, sizeof(path), "/preset_%d.bin.bak", slot);
     return LittleFS.exists(path);
 }
 
+void ControlRoomListener::begin() {
+    begin(port());
+}
+
+void ControlRoomListener::begin(uint16_t port) {
+    WiFiServer::begin(port);
+    if (_listen_pcb) tcp_accept(_listen_pcb, acceptOnLocalInterface);
+}
+
+err_t ControlRoomListener::acceptOnLocalInterface(void* listener, tcp_pcb* client, err_t error) {
+    if (error != ERR_OK) return error;
+    // lwIP also accepts a packet addressed to any other local interface.
+    // Require the destination address to belong to the incoming interface.
+    const netif* input = ip_current_input_netif();
+    if (!input || !ip4_addr_cmp(ip_2_ip4(&client->local_ip), netif_ip4_addr(input))) {
+        tcp_abort(client);
+        return ERR_ABRT;
+    }
+    tcp_bind_netif(client, input);
+    return static_cast<ControlRoomListener*>(static_cast<WiFiServer*>(listener))->_accept(client, error);
+}
+
+int ControlRoomServer::takeBodyLength() {
+    int length = _clientContentLength;
+    _clientContentLength = 0;
+    return length;
+}
+
 WebInterface::WebInterface()
-    : _server(80),
+    : _server(IPAddress(0, 0, 0, 0), 80),
       _started(false),
       _authExpiresMs(0),
       _authBlockedUntilMs(0),
       _authFailedAttempts(0),
       _rawBody(nullptr),
       _rawBodyLength(0),
-      _rawBodyCapacity(0),
-      _rawBodyOverflow(false),
-      _rawBodyComplete(false) {
+      _rawBodyError(0) {
     _authToken[0] = 0;
+    _authPin[0] = 0;
 }
 
 void WebInterface::begin() {
@@ -1551,7 +1630,7 @@ bool WebInterface::isStarted() const {
 
 void WebInterface::setupRoutes() {
     // POST routes that need JSON bodies use RawJsonRequestHandler so large bodies can be collected safely before the handler runs.
-    _server.collectHeaders("X-TTControl-Token", "Content-Type", "Origin");
+    _server.collectHeaders("X-TTControl-Token", "Content-Type", "Origin", "Host", "Sec-Fetch-Site");
     auto rawBody = [this]() { handleRawBody(); };
     _server.on("/", HTTP_GET, [this]() { handleRoot(); });
     _server.on("/api/auth", HTTP_GET, [this]() { handleAuthGet(); });
@@ -1571,7 +1650,7 @@ void WebInterface::setupRoutes() {
     _server.on("/api/presets", HTTP_GET, [this]() { handlePresetsGet(); });
     _server.addHandler(new RawJsonRequestHandler("/api/preset", [this]() { handlePresetPost(); }, rawBody));
     _server.on("/api/errors", HTTP_GET, [this]() { handleErrorsGet(); });
-    _server.on("/api/errors", HTTP_POST, [this]() { handleErrorsPost(); });
+    _server.addHandler(new RawJsonRequestHandler("/api/errors", [this]() { handleErrorsPost(); }, rawBody));
     _server.onNotFound([this]() { handleNotFound(); });
 }
 
@@ -1631,27 +1710,34 @@ bool WebInterface::parseBody(JsonDocument& doc) {
         return false;
     }
 
-    if (_rawBodyOverflow) {
-        releaseRawBody();
+    if (_rawBodyError == 413) {
         sendError(413, "Request body is too large");
         return false;
     }
-
-    if (!_rawBodyComplete || _rawBodyLength == 0 || !_rawBody) {
-        releaseRawBody();
+    if (_rawBodyError == 408) {
+        sendError(408, "Request body timed out");
+        return false;
+    }
+    if (_rawBodyError == 503) {
+        sendError(503, "Not enough memory to receive the request");
+        return false;
+    }
+    if (_rawBodyLength == 0 || !_rawBody) {
         sendError(400, "Missing request body");
         return false;
     }
 
-    DeserializationError error = deserializeJson(doc, (const char*)_rawBody, _rawBodyLength);
+    JsonBodyReader reader(_rawBody, _rawBodyLength);
+    DeserializationError error = deserializeJson(doc, reader);
+    bool trailingData = !reader.onlyWhitespaceRemains();
     releaseRawBody();
     if (error) {
         sendError(400, error.c_str());
         return false;
     }
 
-    if (!doc.is<JsonObject>()) {
-        sendError(400, "JSON request body must be an object");
+    if (trailingData || !doc.is<JsonObject>()) {
+        sendError(400, "JSON request body must contain one object");
         return false;
     }
 
@@ -1659,59 +1745,44 @@ bool WebInterface::parseBody(JsonDocument& doc) {
 }
 
 void WebInterface::handleRawBody() {
-    // Raw body callbacks arrive before the route handler. The handler later validates size/completeness and deserializes JSON.
-    HTTPRaw& raw = _server.raw();
-    switch (raw.status) {
-        case RAW_START: {
+    // The Arduino-Pico raw reader waits for a full chunk even at the end of
+    // a short body. Consume exactly Content-Length here so it skips that wait.
+    releaseRawBody();
+    int length = _server.takeBodyLength();
+    if (length == 0) return;
+    if (length < 0 || (size_t)length > WEB_JSON_BODY_MAX_BYTES) {
+        _rawBodyError = 413;
+        return;
+    }
+
+    _rawBody = (char*)malloc(length);
+    if (!_rawBody) {
+        _rawBodyError = 503;
+        return;
+    }
+
+    WiFiClient& client = _server.client();
+    uint32_t start = millis();
+    while (_rawBodyLength < (size_t)length) {
+        if (!client.connected() || millis() - start >= WEB_BODY_TIMEOUT_MS) {
             releaseRawBody();
-            size_t length = _server.clientContentLength();
-            if (length == 0) {
-                _rawBodyComplete = true;
-                return;
-            }
-            if (length > WEB_JSON_BODY_MAX_BYTES) {
-                _rawBodyOverflow = true;
-                return;
-            }
-            _rawBody = (char*)malloc(length + 1);
-            if (!_rawBody) {
-                _rawBodyOverflow = true;
-                return;
-            }
-            _rawBodyCapacity = length;
-            _rawBodyLength = 0;
-            break;
+            _rawBodyError = 408;
+            return;
         }
-        case RAW_WRITE:
-            if (_rawBodyOverflow || !_rawBody) return;
-            if (_rawBodyLength + raw.currentSize > _rawBodyCapacity) {
-                _rawBodyOverflow = true;
-                return;
-            }
-            memcpy(_rawBody + _rawBodyLength, raw.buf, raw.currentSize);
-            _rawBodyLength += raw.currentSize;
-            break;
-        case RAW_END:
-            if (_rawBodyOverflow) return;
-            if (_rawBody) _rawBody[_rawBodyLength] = 0;
-            _rawBodyComplete = true;
-            break;
-        case RAW_ABORTED:
-            _rawBodyOverflow = true;
-            _rawBodyComplete = false;
-            break;
+        if (client.available()) {
+            int read = client.read((uint8_t*)_rawBody + _rawBodyLength, length - _rawBodyLength);
+            if (read > 0) _rawBodyLength += read;
+        } else {
+            yield();
+        }
     }
 }
 
 void WebInterface::releaseRawBody() {
-    if (_rawBody) {
-        free(_rawBody);
-        _rawBody = nullptr;
-    }
+    free(_rawBody);
+    _rawBody = nullptr;
     _rawBodyLength = 0;
-    _rawBodyCapacity = 0;
-    _rawBodyOverflow = false;
-    _rawBodyComplete = false;
+    _rawBodyError = 0;
 }
 
 bool WebInterface::isOpenSetupRequest() {
@@ -1725,17 +1796,36 @@ bool WebInterface::rejectOpenSetupAccess() {
     return true;
 }
 
-bool WebInterface::rejectCrossOriginWrite() {
-    // Browser writes must come from the page served by this device. Requests without Origin remain available to serial-test tools and local API clients.
-    String origin = _server.header("Origin");
-    if (origin.length() == 0) return false;
+bool WebInterface::isLocalBrowserHost(const String& host) {
+    String name = host;
+    if (name.endsWith(":80")) name.remove(name.length() - 3);
+    if (name == _server.client().localIP().toString()) return true;
 
+    // Accept the DHCP hostname as a local DNS label. An arbitrary external
+    // domain could point at this device through DNS rebinding.
+    const char* hostname = networkManager.getConfig().hostname;
+    for (const char* ch = hostname; *ch; ch++) {
+        if (!((*ch >= 'a' && *ch <= 'z') || (*ch >= 'A' && *ch <= 'Z') ||
+              (*ch >= '0' && *ch <= '9') || *ch == '-')) return false;
+    }
+    return hostname[0] && (name.equalsIgnoreCase(hostname) || name.equalsIgnoreCase(String(hostname) + ".local"));
+}
+
+bool WebInterface::rejectCrossOriginWrite() {
+    // Keep origin-less local API clients compatible. For browser requests,
+    // verify the local authority as well as matching Origin to Host.
+    String origin = _server.header("Origin");
+    String site = _server.header("Sec-Fetch-Site");
+    if (origin.length() == 0 && site.length() == 0) return false;
+
+    String host = _server.header("Host");
+    host.trim();
     origin.trim();
     while (origin.endsWith("/")) origin.remove(origin.length() - 1);
-    String host = _server.hostHeader();
-    host.trim();
-    String expected = String("http://") + host;
-    if (host.length() > 0 && origin.equalsIgnoreCase(expected)) return false;
+    if (origin.endsWith(":80")) origin.remove(origin.length() - 3);
+    if (host.endsWith(":80")) host.remove(host.length() - 3);
+    if (site != "cross-site" && site != "same-site" && isLocalBrowserHost(host) &&
+        (origin.length() == 0 || origin.equalsIgnoreCase(String("http://") + host))) return false;
 
     sendError(403, "Cross-origin write rejected");
     return true;
@@ -1743,9 +1833,13 @@ bool WebInterface::rejectCrossOriginWrite() {
 
 bool WebInterface::hasWriteAccess(bool refreshExpiry) {
     // Only deliberate writes refresh the inactivity deadline. Status polling must not keep an unattended browser session unlocked forever.
-    if (!networkManager.isWebAccessLocked()) return true;
+    if (!networkManager.isWebAccessLocked()) {
+        clearAuthToken();
+        return true;
+    }
     uint32_t now = millis();
-    if (_authToken[0] == 0 || !deadlinePending(now, _authExpiresMs)) {
+    if (_authToken[0] == 0 || !deadlinePending(now, _authExpiresMs) ||
+        networkManager.isDeviceLocked() || strcmp(_authPin, networkManager.getConfig().webPin) != 0) {
         clearAuthToken();
         return false;
     }
@@ -1764,6 +1858,7 @@ bool WebInterface::requireWriteAccess() {
 
 void WebInterface::clearAuthToken() {
     _authToken[0] = 0;
+    memset(_authPin, 0, sizeof(_authPin));
     _authExpiresMs = 0;
 }
 
@@ -1774,6 +1869,7 @@ void WebInterface::issueAuthToken() {
     uint32_t b = rp2040.hwrand32();
     snprintf(_authToken, sizeof(_authToken), "%08lx%08lx", (unsigned long)a, (unsigned long)b);
     _authExpiresMs = millis() + WEB_AUTH_SESSION_MS;
+    memcpy(_authPin, networkManager.getConfig().webPin, sizeof(_authPin));
 }
 
 void WebInterface::handleRoot() {
@@ -1786,10 +1882,20 @@ void WebInterface::handleRoot() {
 }
 
 void WebInterface::handleSetupRoot() {
+    String host = _server.header("Host");
+    if (host.length() && !isLocalBrowserHost(host)) {
+        addCommonSecurityHeaders();
+        _server.sendHeader("Cache-Control", "no-store");
+        _server.sendHeader("Location", String("http://") + _server.client().localIP().toString() + "/");
+        _server.send(302, "text/plain", "");
+        return;
+    }
     sendStaticHtml(SETUP_HTML, sizeof(SETUP_HTML) - 1);
 }
 
 void WebInterface::handleAuthGet() {
+    if (rejectOpenSetupAccess()) return;
+
     JsonDocument doc;
     const NetworkConfig& c = networkManager.getConfig();
     doc["required"] = networkManager.isWebAccessLocked();
@@ -1809,8 +1915,13 @@ void WebInterface::handleAuthPost() {
     JsonDocument doc;
     if (!parseBody(doc)) return;
 
-    const char* action = doc["action"].as<const char*>();
-    if (action && strcmp(action, "logout") == 0) {
+    const char* action = jsonText(doc["action"]);
+    if (!doc["action"].isNull() && (!action || strcmp(action, "logout") != 0)) {
+        sendError(400, "Unknown authentication action");
+        return;
+    }
+    if (action) {
+        if (requireWriteAccess()) return;
         clearAuthToken();
         networkManager.lockDevice();
         handleAuthGet();
@@ -1833,9 +1944,8 @@ void WebInterface::handleAuthPost() {
         return;
     }
 
-    const char* pin = doc["pin"].as<const char*>();
+    const char* pin = jsonText(doc["pin"]);
     if (!networkManager.verifyWebPin(pin)) {
-        clearAuthToken();
         if (_authFailedAttempts < 10) _authFailedAttempts++;
         uint8_t shift = _authFailedAttempts > 6 ? 6 : _authFailedAttempts;
         uint32_t backoffMs = 1000UL << shift;
@@ -2865,17 +2975,15 @@ void WebInterface::handleControl() {
 
     JsonDocument doc;
     if (!parseBody(doc)) return;
-    if (!doc["action"].is<const char*>()) {
-        sendError(400, "action must be a string");
-        return;
-    }
-    const char* action = doc["action"].as<const char*>();
+    const char* action = jsonText(doc["action"]);
     if (!action) {
-        sendError(400, "Missing action");
+        sendError(400, "action must be a string without NUL characters");
         return;
     }
 
     bool includeCalibration = false;
+    bool restartNetwork = false;
+    bool reboot = false;
     float calibrationCurrentHz = 0.0f;
     float calibrationProposedHz = 0.0f;
     float calibrationCorrectionHz = 0.0f;
@@ -2908,6 +3016,10 @@ void WebInterface::handleControl() {
             sendError(409, "Start/stop change blocked until braking completes");
             return;
         }
+        if (motor.isRelayTestMode()) {
+            sendError(409, "Exit relay test before starting");
+            return;
+        }
         if (!motor.isRunning() && errorHandler.hasCriticalError()) {
             sendError(423, "Start blocked by critical fault; correct the fault and reboot");
             return;
@@ -2925,6 +3037,10 @@ void WebInterface::handleControl() {
         }
         motor.toggleStandby();
     } else if (strcmp(action, "cycleSpeed") == 0) {
+        if (motor.getState() == STATE_STOPPING) {
+            sendError(409, "Speed change blocked until braking completes");
+            return;
+        }
         motor.cycleSpeed();
     } else if (strcmp(action, "setSpeed") == 0) {
         if (motor.getState() == STATE_STOPPING) {
@@ -2935,13 +3051,21 @@ void WebInterface::handleControl() {
             sendError(400, "speed must be an integer");
             return;
         }
-        int speed = clampIntValue(doc["speed"].as<int>(), 0, 2);
+        int speed = doc["speed"].as<int>();
+        if (speed < SPEED_33 || speed > SPEED_78) {
+            sendError(400, "speed must be 0 through 2");
+            return;
+        }
         if (speed == SPEED_78 && !settings.get().enable78rpm) {
             sendError(409, "78 RPM is disabled");
             return;
         }
         motor.setSpeed((SpeedMode)speed);
     } else if (strcmp(action, "resetPitch") == 0) {
+        if (motor.getState() == STATE_STOPPING) {
+            sendError(409, "Pitch change blocked until braking completes");
+            return;
+        }
         motor.resetPitch();
     } else if (strcmp(action, "setPitch") == 0) {
         if (motor.getState() == STATE_STOPPING) {
@@ -2959,6 +3083,10 @@ void WebInterface::handleControl() {
     } else if (strcmp(action, "closedLoopSetupStart") == 0) {
         speedFeedback.beginSetupCapture();
     } else if (strcmp(action, "closedLoopSetupApply") == 0) {
+        if (motor.getState() == STATE_STOPPING) {
+            sendError(409, "Settings changes are blocked until braking completes");
+            return;
+        }
         SpeedFeedbackSetupStatus setup = speedFeedback.getSetupStatus();
         if (!setup.active || setup.suggestedCountsPerRev == 0) {
             sendError(409, "No closed-loop setup capture is ready to apply");
@@ -3018,13 +3146,20 @@ void WebInterface::handleControl() {
             sendError(400, "stage must be an integer");
             return;
         }
-        uint8_t stage = (uint8_t)clampIntValue(doc["stage"].as<int>(), 0, relayStageCount - 1);
-        if (!motor.isRelayTestMode() && !motor.beginRelayTest()) {
-            sendError(errorHandler.hasCriticalError() ? 423 : 409,
-                errorHandler.hasCriticalError() ? "Relay test blocked by critical fault" : "Stop motor before relay test");
+        int stage = doc["stage"].as<int>();
+        if (stage < 0 || stage >= relayStageCount) {
+            sendError(400, "Relay test stage is out of range");
             return;
         }
-        motor.setRelayTestStage(stage);
+        if (errorHandler.hasCriticalError()) {
+            sendError(423, "Relay test blocked by critical fault");
+            return;
+        }
+        if (!motor.isRelayTestMode() && !motor.beginRelayTest()) {
+            sendError(409, "Stop motor before relay test");
+            return;
+        }
+        motor.setRelayTestStage((uint8_t)stage);
     } else if (strcmp(action, "relayOff") == 0) {
         if (motor.getRelayTestStageCount() == 0) {
             sendError(409, "Relay test is not available in this output configuration");
@@ -3054,9 +3189,10 @@ void WebInterface::handleControl() {
             sendError(500, "Motor settings reset, but network defaults could not be saved");
             return;
         }
-        networkManager.restart();
+        clearAuthToken();
+        restartNetwork = true;
     } else if (strcmp(action, "reboot") == 0) {
-        hal.watchdogReboot();
+        reboot = true;
     } else {
         sendError(400, "Unknown action");
         return;
@@ -3072,12 +3208,16 @@ void WebInterface::handleControl() {
         calibration["message"] = calibrationMessage;
     }
     sendJson(200, out);
+    if (restartNetwork || reboot) _server.client().flush(WEB_REPLY_FLUSH_MS);
+    if (restartNetwork) networkManager.restart();
+    if (reboot) hal.watchdogReboot();
 }
 
-void WebInterface::handleNetworkGet() {
+void WebInterface::handleNetworkGet(bool restarting) {
     // Network GET is allowed in open setup mode so the captive setup page can render current configuration. Password/PIN values are never returned.
     JsonDocument doc;
-    NetworkConfig& c = networkManager.getConfig();
+    const NetworkConfig& c = networkManager.getConfig();
+    bool openSetup = isOpenSetupRequest();
     char ip[18] = "";
     char stationIp[18] = "";
     char apIp[18] = "";
@@ -3089,7 +3229,7 @@ void WebInterface::handleNetworkGet() {
     String stationSsid;
     const char* ssid = c.ssid;
 
-    if (networkManager.isConnected()) {
+    if (!openSetup && networkManager.isConnected()) {
         formatIpAddress(WiFi.localIP(), stationIp, sizeof(stationIp));
         strncpy(ip, stationIp, sizeof(ip));
         ip[sizeof(ip) - 1] = 0;
@@ -3100,9 +3240,8 @@ void WebInterface::handleNetworkGet() {
         formatIpAddress(WiFi.softAPIP(), apIp, sizeof(apIp));
         if (ip[0] == 0) strncpy(ip, apIp, sizeof(ip));
         ip[sizeof(ip) - 1] = 0;
-        if (!networkManager.isConnected()) ssid = c.apSsid;
+        if (openSetup || !networkManager.isConnected()) ssid = c.apSsid;
     }
-    formatMacAddress(mac, sizeof(mac));
     formatIpBytes(c.staticIp, staticIp, sizeof(staticIp));
     formatIpBytes(c.gateway, gateway, sizeof(gateway));
     formatIpBytes(c.subnet, subnet, sizeof(subnet));
@@ -3112,17 +3251,21 @@ void WebInterface::handleNetworkGet() {
     doc["enabled"] = networkManager.isEnabled();
     doc["connected"] = networkManager.isConnected();
     doc["apActive"] = networkManager.isApActive();
-    doc["status"] = networkManager.statusText();
-    doc["modeText"] = networkModeName(c.mode);
-    doc["standbyModeText"] = networkStandbyModeName(c.standbyMode);
-    doc["ecoStandbySuspended"] = networkManager.isEcoStandbySuspended();
+    doc["status"] = restarting ? "Restarting network" : networkManager.statusText();
+    doc["restarting"] = restarting;
     doc["ip"] = ip;
-    doc["stationIp"] = stationIp;
-    doc["apIp"] = apIp;
     doc["ssid"] = ssid;
-    doc["mac"] = mac;
-    doc["rssi"] = networkManager.rssi();
-    doc["clients"] = networkManager.connectedClientCount();
+    if (!openSetup) {
+        formatMacAddress(mac, sizeof(mac));
+        doc["modeText"] = networkModeName(c.mode);
+        doc["standbyModeText"] = networkStandbyModeName(c.standbyMode);
+        doc["ecoStandbySuspended"] = networkManager.isEcoStandbySuspended();
+        doc["stationIp"] = stationIp;
+        doc["apIp"] = apIp;
+        doc["mac"] = mac;
+        doc["rssi"] = networkManager.rssi();
+        doc["clients"] = networkManager.connectedClientCount();
+    }
 
     JsonObject config = doc["config"].to<JsonObject>();
     config["enabled"] = c.enabled;
@@ -3138,16 +3281,18 @@ void WebInterface::handleNetworkGet() {
     config["subnet"] = subnet;
     config["dns"] = dns;
     config["apFallback"] = c.apFallback;
-    config["standbyMode"] = c.standbyMode;
     config["apSsid"] = c.apSsid;
     config["apPassword"] = "";
     config["apPasswordSet"] = c.apPassword[0] != 0;
     config["apChannel"] = c.apChannel;
-    config["readOnlyMode"] = c.readOnlyMode;
-    config["deviceLockEnabled"] = c.deviceLockEnabled;
-    config["webPin"] = "";
-    config["webPinSet"] = c.webPin[0] != 0;
-    config["webHomePage"] = c.webHomePage;
+    if (!openSetup) {
+        config["standbyMode"] = c.standbyMode;
+        config["readOnlyMode"] = c.readOnlyMode;
+        config["deviceLockEnabled"] = c.deviceLockEnabled;
+        config["webPin"] = "";
+        config["webPinSet"] = c.webPin[0] != 0;
+        config["webHomePage"] = c.webHomePage;
+    }
 
     sendJson(200, doc);
 }
@@ -3161,114 +3306,107 @@ void WebInterface::handleNetworkPost() {
     if (!parseBody(doc)) return;
 
     NetworkConfig& c = networkManager.getConfig();
-    NetworkConfig previous = c;
+    NetworkConfig updated = c;
+    JsonObject fields = doc.as<JsonObject>();
     beginJsonMutation();
-    const char* pin = doc["webPin"].as<const char*>();
-    if (!openSetup && pin && pin[0]) {
-        size_t pinLength = strlen(pin);
-        if (pinLength < 4 || pinLength > NETWORK_WEB_PIN_MAX) {
-            sendError(400, "Web PIN must be 4 to 8 characters");
-            return;
-        }
-    }
+
     const char* ipKeys[] = {"staticIp", "gateway", "subnet", "dns"};
-    uint8_t parsedIps[4][4];
+    uint8_t* ipTargets[] = {updated.staticIp, updated.gateway, updated.subnet, updated.dns};
     for (uint8_t i = 0; i < 4; i++) {
-        if (!doc[ipKeys[i]].isNull() && !parseIpString(doc[ipKeys[i]].as<const char*>(), parsedIps[i])) {
-            sendError(400, "Invalid IPv4 address");
-            return;
+        if (!fields[ipKeys[i]].isNull() && !parseIpString(jsonText(fields[ipKeys[i]]), ipTargets[i])) {
+            rejectJsonValue(ipKeys[i], "a valid IPv4 address");
         }
     }
 
-    if (!doc["clearPassword"].isNull() && !doc["clearPassword"].is<bool>()) rejectJsonValue("clearPassword", "a boolean");
-    if (!doc["clearApPassword"].isNull() && !doc["clearApPassword"].is<bool>()) rejectJsonValue("clearApPassword", "a boolean");
+    bool clearPassword = false;
+    bool clearApPassword = false;
+    setBool(fields, "clearPassword", clearPassword);
+    setBool(fields, "clearApPassword", clearApPassword);
+    setBool(fields, "enabled", updated.enabled);
+    setByte(fields, "mode", updated.mode, NETWORK_MODE_AP, NETWORK_MODE_STA_AP);
+    setBool(fields, "dhcp", updated.dhcp);
+    setBool(fields, "hiddenSsid", updated.hiddenSsid);
+    setBool(fields, "apFallback", updated.apFallback);
+    setByte(fields, "apChannel", updated.apChannel, 1, 13);
+    copyJsonString(fields, "hostname", updated.hostname, sizeof(updated.hostname));
+    copyJsonString(fields, "ssid", updated.ssid, sizeof(updated.ssid), 0, true);
+    copyJsonString(fields, "password", updated.password, sizeof(updated.password), 8);
+    copyJsonString(fields, "apSsid", updated.apSsid, sizeof(updated.apSsid));
+    copyJsonString(fields, "apPassword", updated.apPassword, sizeof(updated.apPassword), 8);
+    if (clearPassword) memset(updated.password, 0, sizeof(updated.password));
+    if (clearApPassword) memset(updated.apPassword, 0, sizeof(updated.apPassword));
 
-    setBool(doc.as<JsonObject>(), "enabled", c.enabled);
-    setByte(doc.as<JsonObject>(), "mode", c.mode, NETWORK_MODE_AP, NETWORK_MODE_STA_AP);
-    setBool(doc.as<JsonObject>(), "dhcp", c.dhcp);
-    setBool(doc.as<JsonObject>(), "hiddenSsid", c.hiddenSsid);
-    setBool(doc.as<JsonObject>(), "apFallback", c.apFallback);
-    setByte(doc.as<JsonObject>(), "standbyMode", c.standbyMode, NETWORK_STANDBY_NETWORK, NETWORK_STANDBY_ECO);
-    setByte(doc.as<JsonObject>(), "apChannel", c.apChannel, 1, 13);
-    copyJsonString(c.hostname, sizeof(c.hostname), doc["hostname"], false);
-    copyJsonString(c.ssid, sizeof(c.ssid), doc["ssid"], true);
-    copyJsonString(c.password, sizeof(c.password), doc["password"], false);
-    copyJsonString(c.apSsid, sizeof(c.apSsid), doc["apSsid"], false);
-    copyJsonString(c.apPassword, sizeof(c.apPassword), doc["apPassword"], false);
-    if (doc["clearPassword"].as<bool>()) c.password[0] = 0;
-    if (doc["clearApPassword"].as<bool>()) c.apPassword[0] = 0;
-    bool pinChanged = false;
-    bool previousDeviceLockEnabled = previous.deviceLockEnabled;
     if (!openSetup) {
-        setBool(doc.as<JsonObject>(), "readOnlyMode", c.readOnlyMode);
-        setBool(doc.as<JsonObject>(), "deviceLockEnabled", c.deviceLockEnabled);
-        setByte(doc.as<JsonObject>(), "webHomePage", c.webHomePage, 0, WEB_HOME_PAGE_COUNT - 1);
-        if (pin && pin[0]) {
-            strncpy(c.webPin, pin, sizeof(c.webPin) - 1);
-            c.webPin[sizeof(c.webPin) - 1] = 0;
-            pinChanged = true;
-        }
-        if ((c.readOnlyMode || c.deviceLockEnabled) && c.webPin[0] == 0) {
-            strncpy(c.webPin, NETWORK_DEFAULT_WEB_PIN, sizeof(c.webPin) - 1);
-            c.webPin[sizeof(c.webPin) - 1] = 0;
-        }
-    }
-
-    uint8_t* ipTargets[] = {c.staticIp, c.gateway, c.subnet, c.dns};
-    for (uint8_t i = 0; i < 4; i++) {
-        if (!doc[ipKeys[i]].isNull()) memcpy(ipTargets[i], parsedIps[i], 4);
+        setByte(fields, "standbyMode", updated.standbyMode, NETWORK_STANDBY_NETWORK, NETWORK_STANDBY_ECO);
+        setBool(fields, "readOnlyMode", updated.readOnlyMode);
+        setBool(fields, "deviceLockEnabled", updated.deviceLockEnabled);
+        setByte(fields, "webHomePage", updated.webHomePage, 0, WEB_HOME_PAGE_COUNT - 1);
+        copyJsonString(fields, "webPin", updated.webPin, sizeof(updated.webPin), 4);
     }
 
     if (!jsonMutationValid) {
-        c = previous;
         sendError(400, jsonMutationError);
         return;
     }
 
-    bool deferEcoStandbyStop = c.enabled &&
-                               c.standbyMode == NETWORK_STANDBY_ECO &&
-                               motor.isStandby();
+    NetworkConfig previous = c;
+    c = updated;
     if (!networkManager.save()) {
         c = previous;
         sendError(500, "Network settings could not be saved");
         return;
     }
-    if (previousDeviceLockEnabled != c.deviceLockEnabled) {
+
+    if (previous.deviceLockEnabled != c.deviceLockEnabled) {
         networkManager.setDeviceLockEnabled(c.deviceLockEnabled);
     }
-    if (pinChanged) {
+    if (strcmp(previous.webPin, c.webPin) != 0) {
         clearAuthToken();
         networkManager.lockDevice();
-    } else if (!c.readOnlyMode && !c.deviceLockEnabled) {
+    } else if (!networkManager.isWebAccessLocked()) {
         clearAuthToken();
     }
-    if (deferEcoStandbyStop) {
-        // When Eco standby is selected while already in standby, return the response before the network manager turns Wi-Fi off on the next loop.
-        handleNetworkGet();
-    } else {
+
+    // Leave the radio running for changes that only affect web access or preferences.
+    bool restart = previous.enabled != c.enabled || previous.mode != c.mode ||
+                   previous.dhcp != c.dhcp || previous.hiddenSsid != c.hiddenSsid ||
+                   previous.apFallback != c.apFallback || previous.apChannel != c.apChannel ||
+                   previous.standbyMode != c.standbyMode ||
+                   strcmp(previous.hostname, c.hostname) != 0 || strcmp(previous.ssid, c.ssid) != 0 ||
+                   strcmp(previous.password, c.password) != 0 || strcmp(previous.apSsid, c.apSsid) != 0 ||
+                   strcmp(previous.apPassword, c.apPassword) != 0 ||
+                   memcmp(previous.staticIp, c.staticIp, sizeof(c.staticIp)) != 0 ||
+                   memcmp(previous.gateway, c.gateway, sizeof(c.gateway)) != 0 ||
+                   memcmp(previous.subnet, c.subnet, sizeof(c.subnet)) != 0 ||
+                   memcmp(previous.dns, c.dns, sizeof(c.dns)) != 0;
+    handleNetworkGet(restart);
+    if (restart) {
+        _server.client().flush(WEB_REPLY_FLUSH_MS);
         networkManager.restart();
-        handleNetworkGet();
     }
 }
 
 void WebInterface::handleNetworkScan() {
-    // Browser-side scan polling starts an async scan, then calls again until WiFi.scanComplete() returns results.
+    if (rejectCrossOriginWrite()) return;
     static bool scanStarted = false;
+    static uint32_t scanStartMs = 0;
     JsonDocument doc;
 
-    if (_server.hasArg("start") || !scanStarted) {
-        WiFi.scanDelete();
-        WiFi.scanNetworks(true);
+    int count = WiFi.scanComplete();
+    if (_server.hasArg("start") && count != -1) count = WiFi.scanNetworks(true);
+    if (count == -1 && !scanStarted) {
+        scanStartMs = millis();
         scanStarted = true;
+    }
+
+    if (count == -1 && millis() - scanStartMs < 10000) {
         doc["scanning"] = true;
         sendJson(200, doc);
         return;
     }
-
-    int count = WiFi.scanComplete();
     if (count < 0) {
-        doc["scanning"] = true;
-        sendJson(200, doc);
+        scanStarted = false;
+        sendError(503, "Wi-Fi scan did not complete");
         return;
     }
 
@@ -3282,7 +3420,6 @@ void WebInterface::handleNetworkScan() {
         network["channel"] = WiFi.channel(i);
         network["encryption"] = WiFi.encryptionType(i);
     }
-    WiFi.scanDelete();
     scanStarted = false;
     sendJson(200, doc);
 }
@@ -3489,11 +3626,9 @@ void WebInterface::handlePresetsGet() {
     JsonArray presets = doc["presets"].to<JsonArray>();
     for (int i = 0; i < MAX_PRESET_SLOTS; i++) {
         JsonObject preset = presets.add<JsonObject>();
-        char path[24];
-        snprintf(path, sizeof(path), "/preset_%d.bin", i);
         preset["slot"] = i;
         preset["name"] = settings.getPresetName(i);
-        preset["stored"] = LittleFS.exists(path);
+        preset["stored"] = presetSlotExists(i);
     }
     sendJson(200, doc);
 }
@@ -3504,8 +3639,8 @@ void WebInterface::handlePresetPost() {
     JsonDocument doc;
     if (!parseBody(doc)) return;
     JsonVariant slotValue = doc["slot"];
-    if (slotValue.isNull()) {
-        sendError(400, "Missing preset slot");
+    if (!slotValue.is<int>()) {
+        sendError(400, "Preset slot must be an integer");
         return;
     }
     int slot = slotValue.as<int>();
@@ -3513,7 +3648,7 @@ void WebInterface::handlePresetPost() {
         sendError(400, "Preset slot must be 0 through 4");
         return;
     }
-    const char* action = doc["action"].as<const char*>();
+    const char* action = jsonText(doc["action"]);
     if (!action) {
         sendError(400, "Missing action");
         return;
@@ -3545,8 +3680,11 @@ void WebInterface::handlePresetPost() {
             return;
         }
     } else if (strcmp(action, "rename") == 0) {
-        const char* name = doc["name"].as<const char*>();
-        if (!name) name = "";
+        const char* name = jsonText(doc["name"]);
+        if (!name) {
+            sendError(400, "Preset name must be a string");
+            return;
+        }
         if (!settings.renamePreset(slot, name)) {
             sendError(500, "Preset name could not be saved");
             return;
@@ -3568,7 +3706,7 @@ void WebInterface::handlePresetPost() {
         }
         out["json"] = exported;
     } else if (strcmp(action, "import") == 0) {
-        const char* json = doc["json"].as<const char*>();
+        const char* json = jsonText(doc["json"]);
         if (!json || !settings.importPresetFromJSON(slot, String(json))) {
             sendError(400, "Preset import failed");
             return;
@@ -3597,6 +3735,10 @@ void WebInterface::handleErrorsPost() {
     if (rejectOpenSetupAccess()) return;
     if (rejectCrossOriginWrite()) return;
     if (requireWriteAccess()) return;
+    if (_rawBodyError != 0 || _rawBodyLength != 0) {
+        sendError(400, "Error log clear does not take a request body");
+        return;
+    }
 
     if (!errorHandler.clearLogs()) {
         sendError(500, "Error log clear failed");

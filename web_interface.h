@@ -15,6 +15,26 @@
 #if NETWORK_ENABLE
 #include <WebServer.h>
 #include <ArduinoJson.h>
+
+// Prevent a client on one Wi-Fi interface from reaching the other interface's
+// address through lwIP's weak host routing.
+class ControlRoomListener : public WiFiServer {
+public:
+    using WiFiServer::WiFiServer;
+
+    void begin();
+    void begin(uint16_t port);
+
+private:
+    static err_t acceptOnLocalInterface(void* listener, tcp_pcb* client, err_t error);
+};
+
+class ControlRoomServer : public WebServerTemplate<ControlRoomListener> {
+public:
+    using WebServerTemplate<ControlRoomListener>::WebServerTemplate;
+
+    int takeBodyLength();
+};
 #endif
 
 // Browser-facing control surface. The class serves the embedded HTML app, setup page, JSON APIs, status event stream, and PIN-gated write actions.
@@ -28,7 +48,7 @@ public:
 
 private:
 #if NETWORK_ENABLE
-    WebServer _server;
+    ControlRoomServer _server;
     bool _started;
 
     // Single-session write token issued after a valid web PIN. It is intentionally short-lived and stored only in RAM.
@@ -36,13 +56,11 @@ private:
     uint32_t _authExpiresMs;
     uint32_t _authBlockedUntilMs;
     uint8_t _authFailedAttempts;
+    char _authPin[NETWORK_WEB_PIN_MAX + 1];
 
-    // WebServer's raw-body callback arrives in chunks. POST handlers parse this buffer once the body is complete, then release it immediately.
     char* _rawBody;
     size_t _rawBodyLength;
-    size_t _rawBodyCapacity;
-    bool _rawBodyOverflow;
-    bool _rawBodyComplete;
+    int _rawBodyError;
 
     void setupRoutes();
     void sendJson(int code, JsonDocument& doc);
@@ -55,6 +73,7 @@ private:
     bool isOpenSetupRequest();
     bool rejectOpenSetupAccess();
     bool rejectCrossOriginWrite();
+    bool isLocalBrowserHost(const String& host);
     bool hasWriteAccess(bool refreshExpiry = false);
     bool requireWriteAccess();
     void clearAuthToken();
@@ -74,7 +93,7 @@ private:
     void handleSettingsGet();
     void handleSettingsPost();
     void handleControl();
-    void handleNetworkGet();
+    void handleNetworkGet(bool restarting = false);
     void handleNetworkPost();
     void handleNetworkScan();
     void handleDiagnosticsGet();

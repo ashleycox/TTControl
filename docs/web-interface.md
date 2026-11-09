@@ -12,7 +12,6 @@ The setup wizard covers:
 - DHCP or static IPv4 configuration.
 - Hostname.
 - Setup access point fallback, name, password, and channel.
-- Network or Eco standby.
 
 The same settings can be entered through the local Network menu or the [Serial interface](serial-interface.md). Blank browser password fields retain the saved credential; the removal controls clear it explicitly.
 
@@ -49,7 +48,7 @@ Fresh network defaults enable read-only guest mode and Device UI Lock. Status pa
 
 - Successful unlocks create random, inactivity-limited sessions.
 - Repeated failed PIN attempts receive progressively longer delays.
-- Mutating requests must be same-origin JSON and pass write-access checks.
+- Browser writes must come from the controller’s IPv4 address or configured local hostname, with an optional `.local` suffix if it resolves. Mutating requests also pass write-access checks.
 - Open setup mode cannot reach motor, preset, log, diagnostic, or general settings routes.
 - Password and PIN fields are write-only. Status and diagnostics report whether a credential exists but never return it.
 - Security headers restrict framing, referrers, content types, and script or style sources.
