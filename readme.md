@@ -1,3 +1,5 @@
+<img src="docs/ttcontrol-icon.png" alt="TT Control icon showing a record and speed-control arcs" width="112" height="112">
+
 # TT Control
 
 TT Control is a configurable turntable motor controller for synchronous AC and BLDC motors. It runs on RP2040 and RP2350 microcontrollers using the Arduino-Pico core. The user interface and motor control run on Core 0. Core 1 services the timing-critical DMA waveform buffers.
